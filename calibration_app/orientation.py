@@ -497,20 +497,32 @@ def fit_landmarks(
 
 
 def locate_poses(capture_dir: Path, client, camera: dict) -> dict:
-    """Heading of each current patrol pose of the camera, from the last image the patrol took. The camera is not moved."""
+    """Heading of each current patrol pose of the camera, from the last image the patrol took.
+
+    The camera is not moved. A pose that cannot be located now, at night for example, keeps its last heading."""
     fov = json.loads((capture_dir / "fov.json").read_text())
     f, k, half_w = fov["focal_px"], fov["distortion_k"], fov["image_width_px"] / 2
     T = pan_frame(fov["pan_axis"])
     shots = [(name, h) for name, h in fov["headings_deg"].items() if h is not None]
     pose_dir = capture_dir / "poses"
     pose_dir.mkdir(exist_ok=True)
+    previous = capture_dir / "poses.json"
+    previous = json.loads(previous.read_text()) if previous.exists() else {}
     result = {}
+
+    def not_located(pose, reason: str) -> None:
+        last = previous.get(str(pose), {})
+        if last.get("heading_deg") is None:
+            result[str(pose)] = {"heading_deg": None, "message": reason}
+        else:
+            result[str(pose)] = {**last, "message": f"last known value, now: {reason}"}
+
     with ThreadPoolExecutor() as pool:
         sweep = list(pool.map(lambda s: detect(capture_dir / s[0]), shots))
         for pose in camera["poses"] or []:
             image = client.get_latest_image(camera["camera_id"], pose)
             if image is None:
-                result[str(pose)] = {"heading_deg": None, "message": "no recent patrol image"}
+                not_located(pose, "no recent patrol image")
                 continue
             size = (int(2 * half_w), round(image.height * 2 * half_w / image.width))
             buffer = io.BytesIO()
@@ -521,13 +533,14 @@ def locate_poses(capture_dir: Path, client, camera: dict) -> dict:
             last = len(sweep)
             pairs = [p for p in pool.map(lambda i: verify(features, i, last, match(features, i, last)), range(last)) if p]
             if not pairs:
-                result[str(pose)] = {"heading_deg": None, "message": "does not match the sweep"}
+                night = np.ptp(cv2.imread(str(path)), axis=-1).mean() < 1  # infrared images have no colour
+                not_located(pose, "night image, try again by day" if night else "does not match the sweep")
                 continue
             # With another zoom the points still match, but no rotation explains them
             pairs = [(p, *rotation(p, f, k, half_w)) for p in pairs]
             pairs = [(p, vector) for p, vector, residuals in pairs if np.median(residuals) < MAX_RESIDUAL_PX]
             if not pairs:
-                result[str(pose)] = {"heading_deg": None, "message": "matches the sweep, but with another zoom"}
+                not_located(pose, "matches the sweep, but with another zoom")
                 continue
             pairs = sorted(pairs, key=lambda p: -len(p[0].a))[:5]
             found, elevations = [], []

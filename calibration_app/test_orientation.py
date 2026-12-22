@@ -167,4 +167,11 @@ with tempfile.TemporaryDirectory() as tmp:
     print(poses)
     assert abs(wrap(poses["0"]["heading_deg"])) < 0.05 and "single image" in poses["0"]["message"]
     assert poses["1"]["heading_deg"] is None and "zoom" in poses["1"]["message"]
+
+    # At night nothing matches: the last headings are kept
+    night = Image.fromarray(cv2.GaussianBlur(rng.integers(0, 60, (720, 1280)).astype(np.uint8), (0, 0), 3)).convert("RGB")
+    dark = type("Dark", (), {"get_latest_image": lambda *_: night})()
+    kept = locate_poses(folder, dark, {"camera_id": "cam", "poses": [0, 1]})
+    assert kept["0"]["heading_deg"] == poses["0"]["heading_deg"] and "night" in kept["0"]["message"]
+    assert kept["1"]["heading_deg"] is None and "night" in kept["1"]["message"]
 print("ok")

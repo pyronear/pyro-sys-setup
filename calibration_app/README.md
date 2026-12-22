@@ -106,6 +106,7 @@ the camera. Do it again when the poses change. If the camera itself was moved, s
 | Doubtful terrain alignment | Check the position and the height, then use landmarks. |
 | Out of date | The position, the FOV or the relief data changed: align again. |
 | No recent patrol image | Wait for a full patrol, then locate the poses again. |
+| Night image | Infrared images do not match the turn: locate the poses again by day. |
 | Does not match the sweep, or another zoom | The camera moved or its zoom changed: capture again. |
 
 ## Data
