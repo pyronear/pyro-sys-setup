@@ -16,18 +16,21 @@ Local server of the calibration app: runs the captures and serves the React fron
     uv run calibration_app/server.py        # then open http://127.0.0.1:8000
 """
 
+import json
 import threading
 from contextlib import asynccontextmanager
+from functools import lru_cache
 from pathlib import Path
 
 import requests
 import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, IPvAnyAddress
+from pydantic import BaseModel, Field, IPvAnyAddress
 
 from estimate_fov import FovError, estimate
 from fetch_images import DATA_DIR, Settings, SiteCapture, active_streams, connect, existing_captures
+from orientation import align, build_panorama, fit_landmarks, locate_poses, skyline
 
 FRONT_DIR = Path(__file__).parent / "front" / "dist"
 
@@ -60,8 +63,79 @@ class CaptureRequest(BaseModel):
     camera_id: str | None = None  # every camera when missing
 
 
-class FovRequest(BaseModel):
+class CameraRequest(BaseModel):
     camera_id: str
+
+
+class Site(BaseModel):
+    lat: float = Field(ge=-85, le=85)
+    lon: float = Field(ge=-180, le=180)
+    mast_m: float = Field(ge=0, le=300)
+
+
+class Landmark(BaseModel):
+    """Something seen in the panorama, with its azimuth or its coordinates."""
+
+    label: str
+    heading_deg: float
+    elevation_deg: float
+    azimuth_deg: float | None = None
+    lat: float | None = None
+    lon: float | None = None
+
+
+class OrientationRequest(CameraRequest):
+    landmarks: list[Landmark]
+    offset_deg: float | None = None  # set by hand; fitted on the landmarks when missing
+
+
+def capture_dir(site_ip: IPvAnyAddress, camera_id: str, needs: str = "sweep.json") -> Path:
+    capture = existing_captures(str(site_ip)).get(camera_id)
+    if not capture:
+        raise HTTPException(404, "This camera has no capture")
+    folder = DATA_DIR / str(site_ip) / capture["run"] / camera_id
+    if not (folder / needs).exists():
+        raise HTTPException(409, "Measure the FOV of this camera first")
+    return folder
+
+
+def read_json(path: Path) -> dict | None:
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def saved_landmarks(folder: Path) -> list[dict]:
+    return (read_json(folder / "orientation.json") or {}).get("landmarks", [])
+
+
+def save_orientation(folder: Path, offset, source: str, landmarks: list[dict], site_ip, terrain=None) -> None:
+    site = read_json(DATA_DIR / str(site_ip) / "site.json")
+    try:
+        offset, landmarks = fit_landmarks(landmarks, site, offset)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    previous = read_json(folder / "orientation.json") or {}
+    data = {
+        "offset_deg": offset,
+        "source": source,
+        "landmarks": landmarks,
+        "terrain": terrain or previous.get("terrain"),
+    }
+    (folder / "orientation.json").write_text(json.dumps(data, indent=2))
+
+
+@lru_cache(maxsize=16)
+def compute_skyline(lat: float, lon: float, mast_m: float):
+    return skyline(lat, lon, mast_m, DATA_DIR / "terrain")
+
+
+def site_skyline(site_ip: IPvAnyAddress):
+    site = read_json(DATA_DIR / str(site_ip) / "site.json")
+    if not site:
+        raise HTTPException(409, "Enter the position of the site first")
+    try:
+        return compute_skyline(site["lat"], site["lon"], site["mast_m"])
+    except requests.RequestException as e:
+        raise HTTPException(502, f"Could not download the terrain: {e}") from e
 
 
 def get_cameras(site_ip: str) -> list[dict]:
@@ -82,6 +156,7 @@ def state(site_ip: IPvAnyAddress):
     job = jobs.get(str(site_ip))
     return {
         "captures": existing_captures(str(site_ip)),
+        "position": read_json(DATA_DIR / str(site_ip) / "site.json"),
         "job": job and {
             "running": job.thread.is_alive(),
             "cancelling": job.capture.cancel.is_set(),
@@ -118,15 +193,55 @@ def cancel(site_ip: IPvAnyAddress):
 
 
 @app.post("/api/sites/{site_ip}/fov")
-def measure_fov(site_ip: IPvAnyAddress, body: FovRequest):
-    """Measure the FOV from the capture on disk (about 30 s). Never contacts the site."""
-    capture = existing_captures(str(site_ip)).get(body.camera_id)
-    if not capture:
-        raise HTTPException(404, "This camera has no capture")
+def measure_fov(site_ip: IPvAnyAddress, body: CameraRequest):
+    """Measure the FOV and build the panorama (about 30 s). Never contacts the site."""
+    folder = capture_dir(site_ip, body.camera_id)
     try:
-        return estimate(DATA_DIR / str(site_ip) / capture["run"] / body.camera_id)
+        estimate(folder)
     except FovError as e:
         raise HTTPException(422, f"FOV not measured: {e}") from e
+    build_panorama(folder)
+
+
+@app.put("/api/sites/{site_ip}/position")
+def set_position(site_ip: IPvAnyAddress, body: Site):
+    folder = DATA_DIR / str(site_ip)
+    folder.mkdir(exist_ok=True)
+    (folder / "site.json").write_text(body.model_dump_json())
+
+
+@app.get("/api/sites/{site_ip}/skyline")
+def get_skyline(site_ip: IPvAnyAddress):
+    """Elevation angle of the terrain horizon, from north, clockwise."""
+    return [round(float(x), 3) for x in site_skyline(site_ip)]
+
+
+@app.post("/api/sites/{site_ip}/terrain")
+def align_on_terrain(site_ip: IPvAnyAddress, body: CameraRequest):
+    folder = capture_dir(site_ip, body.camera_id, "panorama.json")
+    sky = site_skyline(site_ip)
+    terrain = align(folder, sky)
+    save_orientation(folder, terrain["offset_deg"], "terrain", saved_landmarks(folder), site_ip, terrain)
+
+
+@app.post("/api/sites/{site_ip}/orientation")
+def set_orientation(site_ip: IPvAnyAddress, body: OrientationRequest):
+    folder = capture_dir(site_ip, body.camera_id, "panorama.json")
+    landmarks = [m.model_dump() for m in body.landmarks]
+    if body.offset_deg is None and not landmarks:
+        raise HTTPException(422, "Give an offset or at least one landmark")
+    source = "landmarks" if body.offset_deg is None else "manual"
+    save_orientation(folder, body.offset_deg, source, landmarks, site_ip)
+
+
+@app.post("/api/sites/{site_ip}/poses")
+def measure_poses(site_ip: IPvAnyAddress, body: CameraRequest):
+    """Locate the patrol poses with the last patrol images. The camera is not moved."""
+    folder = capture_dir(site_ip, body.camera_id, "panorama.json")
+    try:
+        locate_poses(folder, connect(str(site_ip)))
+    except requests.RequestException as e:
+        raise HTTPException(502, f"Could not get the patrol images from {site_ip}: {e}") from e
 
 
 DATA_DIR.mkdir(exist_ok=True)

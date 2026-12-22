@@ -8,7 +8,7 @@ const angle = (file: string) => `${parseFloat(file.replace("deg_", ""))}°`;
 export function FovPanel({ site, cameraId, capture, onMeasured }: Props) {
   const [measuring, setMeasuring] = useState(false);
   const [error, setError] = useState("");
-  const fov = capture.fov;
+  const fov = capture.panorama && capture.fov; // a FOV without panorama comes from an older version
 
   const measure = async () => {
     setMeasuring(true);

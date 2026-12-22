@@ -1,14 +1,16 @@
 import { FovPanel } from "./FovPanel";
-import { type Camera, type Capture, type Progress, imageUrl } from "./api";
+import { OrientationPanel } from "./OrientationPanel";
+import { type Camera, type Capture, type Position, type Progress, imageUrl } from "./api";
 
 type Props = {
   site: string;
   camera: Camera;
   capture?: Capture;
+  position: Position | null;
   progress?: Progress;
   disabled: boolean;
   onCapture: () => void;
-  onMeasured: () => Promise<void>;
+  onChanged: () => Promise<void>;
 };
 
 /** "20261222_150645" -> "22 Dec 2026, 15:06" */
@@ -24,7 +26,7 @@ function Badge({ capture, running }: { capture?: Capture; running: boolean }) {
   return <span className="badge ok">✓ Captured</span>;
 }
 
-export function CameraCard({ site, camera, capture, progress, disabled, onCapture, onMeasured }: Props) {
+export function CameraCard({ site, camera, capture, position, progress, disabled, onCapture, onChanged }: Props) {
   const running = progress?.status === "running";
   return (
     <li className="camera">
@@ -65,7 +67,13 @@ export function CameraCard({ site, camera, capture, progress, disabled, onCaptur
         </details>
       )}
       {capture?.complete && !running && camera.type === "ptz" && (
-        <FovPanel key={capture.run} site={site} cameraId={camera.camera_id} capture={capture} onMeasured={onMeasured} />
+        <FovPanel key={capture.run} site={site} cameraId={camera.camera_id} capture={capture} onMeasured={onChanged} />
+      )}
+      {capture?.panorama && !running && (
+        <OrientationPanel
+          key={`${capture.run} orientation`} site={site} camera={camera} capture={capture}
+          panorama={capture.panorama} position={position} onChanged={onChanged}
+        />
       )}
     </li>
   );

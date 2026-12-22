@@ -4,6 +4,7 @@ import {
   cancelCapture, getCameras, getState, startCapture,
 } from "./api";
 import { CameraCard } from "./CameraCard";
+import { PositionForm } from "./PositionForm";
 
 type Site = { ip: string; cameras: Camera[] };
 
@@ -101,15 +102,17 @@ export function App() {
               </button>
             )}
           </section>
+          <PositionForm key={site.ip} site={site.ip} position={state.position} onSaved={refresh} />
           <ul className="cameras">
             {site.cameras.map((camera) => (
               <CameraCard
                 key={camera.camera_id} site={site.ip} camera={camera}
                 capture={state.captures[camera.camera_id]}
+                position={state.position}
                 progress={state.job?.cameras[camera.camera_id]}
                 disabled={busy || running}
                 onCapture={() => capture(camera.camera_id)}
-                onMeasured={refresh}
+                onChanged={refresh}
               />
             ))}
           </ul>

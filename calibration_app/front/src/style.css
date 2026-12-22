@@ -60,3 +60,27 @@ h4 { margin: 0; font-size: .95rem; }
 .loop { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
 .loop a { color: var(--muted); font-size: .85rem; text-decoration: none; }
 .loop img { display: block; width: 100%; border-radius: 4px; }
+.position label { display: flex; align-items: center; gap: .5rem; font-size: .9rem; }
+.position span, .hint { color: var(--muted); font-size: .9rem; }
+input.short { width: 5rem; }
+input.wide { width: 17rem; max-width: 100%; }
+.orientation { border-top: 1px solid var(--line); padding-top: .75rem; display: grid; gap: .75rem; min-width: 0; }
+.orientation > * { min-width: 0; }
+.head p.doubt { color: var(--warn); }
+.tools { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; font-size: .9rem; }
+.tools button { padding: .3rem .6rem; }
+.tools input { width: auto; }
+.start { justify-self: start; }
+.viewer { overflow-x: auto; border-radius: 6px; background: #000; }
+.viewer svg { display: block; cursor: crosshair; font-size: 12px; font-weight: 600; }
+.viewer text { fill: #fff; stroke: #000; stroke-width: 3px; paint-order: stroke; }
+.tick text { text-anchor: middle; }
+.tick line { stroke: #fff; stroke-width: 2; }
+.horizon { fill: none; stroke: #ff3df2; stroke-width: 1.5; }
+.pose line { stroke: #ffd84d; stroke-width: 1.5; stroke-dasharray: 5 4; }
+.mark circle { fill: none; stroke: #4dd8ff; stroke-width: 3; }
+.picked { stroke: #ff5a3c; stroke-width: 3; }
+table { border-collapse: collapse; font-size: .9rem; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: .35rem .75rem .35rem 0; border-bottom: 1px solid var(--line); }
+th { color: var(--muted); font-weight: 600; }
+td button { padding: .15rem .5rem; }

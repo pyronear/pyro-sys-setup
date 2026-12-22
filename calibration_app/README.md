@@ -32,7 +32,7 @@ Without the front, `uv run calibration_app/fetch_images.py <site_ip>` does the s
 
 To work on the front, keep `server.py` running and start `npm run dev` in `front/`.
 
-## 2. Measure the horizontal FOV
+## 2. Measure the horizontal FOV and build the panorama
 
 "Measure FOV" on a captured PTZ camera, or:
 
@@ -45,3 +45,20 @@ between the images, from the start to that same view, add up to exactly 360°. T
 are not used, and the lens distortion is fitted at the same time. The result goes to `fov.json`,
 with the measured heading of every image. "±" is how much the matching pairs disagree, not a
 guaranteed error.
+
+## 3. Orient the camera (true north)
+
+One offset orients the whole panorama, so poses without any landmark are oriented too.
+
+1. Enter the position of the site (`latitude, longitude`) and the height of the camera.
+2. **Align on terrain** computes the horizon of the relief and looks for the place where it fits the
+   panorama. "Doubtful" means that another place fits almost as well: flat country, haze, trees.
+3. Check that the pink line follows the ridges, and adjust by hand if needed.
+4. Click one or more landmarks and give their azimuth or their coordinates. They replace the terrain
+   alignment, and the app shows how far apart both are. Prefer landmarks beyond 3 km: 10 m of
+   error on a position is 0.6° at 1 km, 0.1° at 5 km.
+5. **Locate poses** finds the azimuth of each patrol pose from the last image of the patrol, without
+   moving the camera. Nothing is written to the camera API.
+
+The relief comes from the public Terrain Tiles of AWS, downloaded once around the site and kept in
+`calibration_app/data/terrain`. Results are in `orientation.json` and `poses.json`.

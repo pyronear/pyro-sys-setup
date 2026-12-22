@@ -124,7 +124,7 @@ class Turn:
             headings[p.j] - headings[p.i] - np.degrees(rotation(p, focal, k, self.half_width)[0] @ axis)
             for p in self.loops
         ])
-        return headings, turns, np.concatenate([r for _, r in fits])
+        return headings, turns, np.concatenate([r for _, r in fits]), axis
 
     def focal(self, k: float, loop: int | None = None) -> float:
         """Focal length that makes the turn 360°: on one loop, or on the median of all."""
@@ -203,7 +203,7 @@ def estimate(capture_dir: Path) -> dict:
     turns = turn.solve(turn.focal(k), k)[1]
     turn.loops = [p for p, t in zip(usable, turns) if abs(t - np.median(turns)) < 2]
     focal = turn.focal(k)
-    headings, turns, residuals = turn.solve(focal, k)
+    headings, turns, residuals, axis = turn.solve(focal, k)
     each = [turn.fov(turn.focal(k, loop), k) for loop in range(len(turn.loops))]
     best = min(range(len(turn.loops)), key=lambda x: abs(headings[turn.loops[x].j] - headings[turn.loops[x].i] - 360))
     fitted = shots[0].get("h_fov_deg")
@@ -213,6 +213,7 @@ def estimate(capture_dir: Path) -> dict:
         "fov_x_spread_deg": round(float(np.ptp(each)) / 2, 2),
         "api_fov_x_deg": fitted,
         "focal_px": round(float(focal), 2),
+        "pan_axis": [round(float(x), 6) for x in axis],  # in the camera (x right, y down, z forward)
         "distortion_k": round(k, 4),
         "image_width_px": int(2 * half_width),
         "residual_px": round(float(np.median(residuals)), 2),
