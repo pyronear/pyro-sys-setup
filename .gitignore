@@ -156,3 +156,5 @@ cam_calibration/captures/
 
 # Calibration app images
 calibration_app/data/
+calibration_app/front/node_modules/
+calibration_app/front/dist/
