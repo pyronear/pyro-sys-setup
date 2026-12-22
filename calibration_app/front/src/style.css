@@ -84,3 +84,8 @@ table { border-collapse: collapse; font-size: .9rem; font-variant-numeric: tabul
 th, td { text-align: left; padding: .35rem .75rem .35rem 0; border-bottom: 1px solid var(--line); }
 th { color: var(--muted); font-weight: 600; }
 td button { padding: .15rem .5rem; }
+.viewer svg { user-select: none; }
+.overview { display: block; width: 100%; border-radius: 4px; background: #000; cursor: pointer; }
+.overview line { stroke: #ffd84d; stroke-width: .5; }
+.overview text { fill: #ffd84d; stroke: #000; stroke-width: 1px; paint-order: stroke; font-size: 6px; font-weight: 700; }
+.overview rect { fill: #fff3; stroke: #fff; stroke-width: 1; }

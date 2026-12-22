@@ -113,7 +113,9 @@ def terrain_height(lat, lon, zoom: int, cache: Path) -> np.ndarray:
             r = requests.get(TILE_URL.format(z=zoom, x=xy[0], y=xy[1]), timeout=30)
             r.raise_for_status()
             cache.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(r.content)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_bytes(r.content)
+            tmp.replace(path)  # an interrupted download must not leave half a tile
         b, g, r = cv2.split(cv2.imread(str(path)).astype(np.float32))
         return r * 256 + g + b / 256 - 32768
 

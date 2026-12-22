@@ -43,6 +43,7 @@ class Job:
 
 jobs: dict[str, Job] = {}  # last job of each site
 jobs_lock = threading.Lock()
+terrain_lock = threading.Lock()
 
 
 @asynccontextmanager
@@ -133,7 +134,8 @@ def site_skyline(site_ip: IPvAnyAddress):
     if not site:
         raise HTTPException(409, "Enter the position of the site first")
     try:
-        return compute_skyline(site["lat"], site["lon"], site["mast_m"])
+        with terrain_lock:  # every camera asks for it at once, download the tiles only once
+            return compute_skyline(site["lat"], site["lon"], site["mast_m"])
     except requests.RequestException as e:
         raise HTTPException(502, f"Could not download the terrain: {e}") from e
 

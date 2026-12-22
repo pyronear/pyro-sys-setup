@@ -1,4 +1,4 @@
-import { type FormEvent, type MouseEvent, useEffect, useState } from "react";
+import { type FormEvent, type MouseEvent, type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   type Camera, type Capture, type Landmark, type Panorama, type Position,
   alignOnTerrain, getSkyline, imageUrl, measurePoses, setOrientation,
@@ -23,12 +23,16 @@ const OVERLAP = 60; // degrees of the panorama repeated at its end
 export function OrientationPanel({ site, camera, capture, panorama, position, onChanged }: Props) {
   const [zoom, setZoom] = useState(0.5);
   const [skyline, setSkyline] = useState<number[] | null>(null);
+  const [skylineError, setSkylineError] = useState("");
   const [showSkyline, setShowSkyline] = useState(true);
   const [picked, setPicked] = useState<{ heading_deg: number; elevation_deg: number } | null>(null);
   const [label, setLabel] = useState("");
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const viewer = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ x: number; scroll: number; moved: boolean } | null>(null);
+  const [view, setView] = useState({ left: 0, span: 90 }); // visible part, in heading degrees
 
   const id = camera.camera_id;
   const saved = capture.orientation;
@@ -38,11 +42,12 @@ export function OrientationPanel({ site, camera, capture, panorama, position, on
 
   useEffect(() => {
     setSkyline(null);
+    setSkylineError("");
     if (!position) return;
     let current = true;
     getSkyline(site)
       .then((s) => current && setSkyline(s))
-      .catch((e) => current && setError(String(e.message)));
+      .catch((e) => current && setSkylineError(`Terrain horizon not loaded: ${e.message}`));
     return () => { current = false; };
   }, [site, position?.lat, position?.lon, position?.mast_m]);
 
@@ -69,7 +74,45 @@ export function OrientationPanel({ site, camera, capture, panorama, position, on
   const xs = (heading: number) =>
     [mod(heading), mod(heading) + 360].filter((h) => h <= 360 + OVERLAP).map((h) => h * scale);
 
+  const readView = () => {
+    const box = viewer.current!;
+    setView({ left: box.scrollLeft / scale, span: box.clientWidth / scale });
+  };
+
+  /** Center the panorama on a heading. */
+  const show = (heading: number, behavior: ScrollBehavior = "smooth") => {
+    const box = viewer.current!;
+    const half = box.clientWidth / 2;
+    const candidates = xs(heading);
+    const x = candidates.find((c) => c >= half) ?? candidates[candidates.length - 1];
+    box.scrollTo({ left: x - half, behavior });
+  };
+
+  // Keep looking at the same place when zooming
+  const center = useRef(0);
+  center.current = view.left + view.span / 2;
+  useLayoutEffect(() => {
+    const box = viewer.current!;
+    if (center.current > view.span / 2) box.scrollLeft = center.current * scale - box.clientWidth / 2;
+    readView();
+    const observer = new ResizeObserver(readView);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [scale]);
+
+  const startDrag = (event: PointerEvent) => {
+    if (event.pointerType !== "mouse" || event.button) return; // touch already scrolls
+    drag.current = { x: event.clientX, scroll: viewer.current!.scrollLeft, moved: false };
+  };
+  const moveDrag = (event: PointerEvent) => {
+    const d = drag.current;
+    if (!d || !event.buttons) return;
+    if (Math.abs(event.clientX - d.x) > 4) d.moved = true;
+    if (d.moved) viewer.current!.scrollLeft = d.scroll - (event.clientX - d.x);
+  };
+
   const pick = (event: MouseEvent<SVGSVGElement>) => {
+    if (drag.current?.moved) return; // the end of a drag is not a click
     const box = event.currentTarget.getBoundingClientRect();
     setPicked({
       heading_deg: mod((event.clientX - box.left) / scale),
@@ -154,7 +197,25 @@ export function OrientationPanel({ site, camera, capture, panorama, position, on
         </label>
       </div>
 
-      <div className="viewer" tabIndex={0} role="group" aria-label={`Panorama of ${camera.name}, scroll sideways`}>
+      <svg className="overview" viewBox={`0 0 360 ${panorama.height / panorama.px_per_deg}`}
+        role="img" aria-label="Full turn, click to look there"
+        onClick={(e) => {
+          const box = e.currentTarget.getBoundingClientRect();
+          show(((e.clientX - box.left) / box.width) * 360);
+        }}>
+        <image href={url} width={360} height={panorama.height / panorama.px_per_deg} preserveAspectRatio="none" />
+        {poses && Object.entries(poses).map(([pose, p]) => p.heading_deg !== null && (
+          <g key={pose}>
+            <line x1={p.heading_deg} x2={p.heading_deg} y1={0} y2="100%" />
+            <text x={p.heading_deg + 1} y={6}>{pose}</text>
+          </g>
+        ))}
+        {[view.left, view.left - 360].map((left) => (
+          <rect key={left} x={left} width={view.span} y={0} height="100%" />
+        ))}
+      </svg>
+      <div className="viewer" ref={viewer} onScroll={readView} onPointerDown={startDrag} onPointerMove={moveDrag}
+        tabIndex={0} role="group" aria-label={`Panorama of ${camera.name}, scroll sideways`}>
         <svg width={width} height={height} onClick={pick}>
           {[0, 1].map((turn) => (
             <image key={turn} href={url} x={turn * 360 * scale} width={360 * scale} height={height}
@@ -200,8 +261,9 @@ export function OrientationPanel({ site, camera, capture, panorama, position, on
           <span className="hint">Seen at {deg(picked.heading_deg + offset, 2)} for now</span>
         </form>
       ) : (
-        <p className="hint">Click a landmark in the panorama to orient the camera on it. One is enough, more show the error.</p>
+        <p className="hint">Drag to look around. Click a landmark to orient the camera on it. One is enough, more show the error.</p>
       )}
+      {skylineError && <p className="failure" role="alert">{skylineError}</p>}
       {error && <p className="failure" role="alert">{error}</p>}
 
       {landmarks.length > 0 && (
@@ -244,7 +306,10 @@ export function OrientationPanel({ site, camera, capture, panorama, position, on
               const azimuth = p.heading_deg === null ? null : p.heading_deg + offset;
               return (
                 <tr key={pose}>
-                  <td>{pose}</td>
+                  <td>
+                    {pose}{" "}
+                    {p.heading_deg !== null && <button onClick={() => show(p.heading_deg!)}>Show</button>}
+                  </td>
                   <td>{azimuth === null ? p.message : <>{deg(azimuth)} {p.message}</>}</td>
                   <td>{current === undefined ? "Unknown" : deg(current)}</td>
                   <td>{azimuth !== null && current !== undefined && `${signed(azimuth - current).toFixed(1)}°`}</td>
