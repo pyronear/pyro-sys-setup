@@ -49,6 +49,10 @@ pip install -r requirements.txt
 python setup_reolink_cameras.py
 ```
 
+## Camera calibration
+
+Once the cameras and the raspberry pi are running, [`calibration_app`](calibration_app/README.md) finds the true azimuth of each patrol pose of the PTZ cameras.
+
 ## Raspberry pi Setup
 
 ### 1. Install raspberry pi os
