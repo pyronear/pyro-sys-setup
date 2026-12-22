@@ -5,6 +5,9 @@
 #     "requests",
 #     "fastapi",
 #     "uvicorn",
+#     "numpy",
+#     "opencv-python-headless",
+#     "scipy",
 # ]
 # ///
 """
@@ -23,6 +26,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, IPvAnyAddress
 
+from estimate_fov import FovError, estimate
 from fetch_images import DATA_DIR, Settings, SiteCapture, active_streams, connect, existing_captures
 
 FRONT_DIR = Path(__file__).parent / "front" / "dist"
@@ -54,6 +58,10 @@ app = FastAPI(lifespan=lifespan)
 
 class CaptureRequest(BaseModel):
     camera_id: str | None = None  # every camera when missing
+
+
+class FovRequest(BaseModel):
+    camera_id: str
 
 
 def get_cameras(site_ip: str) -> list[dict]:
@@ -107,6 +115,18 @@ def start_capture(site_ip: IPvAnyAddress, body: CaptureRequest):
 def cancel(site_ip: IPvAnyAddress):
     if job := jobs.get(str(site_ip)):
         job.capture.cancel.set()
+
+
+@app.post("/api/sites/{site_ip}/fov")
+def measure_fov(site_ip: IPvAnyAddress, body: FovRequest):
+    """Measure the FOV from the capture on disk (about 30 s). Never contacts the site."""
+    capture = existing_captures(str(site_ip)).get(body.camera_id)
+    if not capture:
+        raise HTTPException(404, "This camera has no capture")
+    try:
+        return estimate(DATA_DIR / str(site_ip) / capture["run"] / body.camera_id)
+    except FovError as e:
+        raise HTTPException(422, f"FOV not measured: {e}") from e
 
 
 DATA_DIR.mkdir(exist_ok=True)

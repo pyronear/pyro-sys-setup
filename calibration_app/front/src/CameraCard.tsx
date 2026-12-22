@@ -1,3 +1,4 @@
+import { FovPanel } from "./FovPanel";
 import { type Camera, type Capture, type Progress, imageUrl } from "./api";
 
 type Props = {
@@ -7,6 +8,7 @@ type Props = {
   progress?: Progress;
   disabled: boolean;
   onCapture: () => void;
+  onMeasured: () => Promise<void>;
 };
 
 /** "20261222_150645" -> "22 Dec 2026, 15:06" */
@@ -22,7 +24,7 @@ function Badge({ capture, running }: { capture?: Capture; running: boolean }) {
   return <span className="badge ok">✓ Captured</span>;
 }
 
-export function CameraCard({ site, camera, capture, progress, disabled, onCapture }: Props) {
+export function CameraCard({ site, camera, capture, progress, disabled, onCapture, onMeasured }: Props) {
   const running = progress?.status === "running";
   return (
     <li className="camera">
@@ -61,6 +63,9 @@ export function CameraCard({ site, camera, capture, progress, disabled, onCaptur
             })}
           </div>
         </details>
+      )}
+      {capture?.complete && !running && camera.type === "ptz" && (
+        <FovPanel key={capture.run} site={site} cameraId={camera.camera_id} capture={capture} onMeasured={onMeasured} />
       )}
     </li>
   );

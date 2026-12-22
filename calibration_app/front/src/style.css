@@ -55,3 +55,8 @@ summary { cursor: pointer; font-size: .9rem; color: var(--muted); }
 .strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: .5rem; margin-top: .75rem; }
 .strip a { color: var(--muted); font-size: .8rem; text-decoration: none; }
 .strip img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 4px; background: var(--line); }
+h4 { margin: 0; font-size: .95rem; }
+.fov { border-top: 1px solid var(--line); padding-top: .75rem; display: grid; gap: .75rem; }
+.loop { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
+.loop a { color: var(--muted); font-size: .85rem; text-decoration: none; }
+.loop img { display: block; width: 100%; border-radius: 4px; }

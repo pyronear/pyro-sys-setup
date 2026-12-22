@@ -109,6 +109,7 @@ export function App() {
                 progress={state.job?.cameras[camera.camera_id]}
                 disabled={busy || running}
                 onCapture={() => capture(camera.camera_id)}
+                onMeasured={refresh}
               />
             ))}
           </ul>

@@ -74,6 +74,8 @@ def existing_captures(site_ip: str) -> dict[str, dict]:
         expected = round(total / sweep["step_deg"]) + 1
         run, cam_ip = meta.parts[-3:-1]
         capture = {"run": run, "files": files, "expected": expected, "complete": len(files) == expected}
+        fov = meta.with_name("fov.json")  # written by estimate_fov.py
+        capture["fov"] = json.loads(fov.read_text()) if fov.exists() else None
         if files and (cam_ip not in best or (capture["complete"] and not best[cam_ip]["complete"])):
             best[cam_ip] = capture
     return best

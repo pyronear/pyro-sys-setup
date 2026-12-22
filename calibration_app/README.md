@@ -31,3 +31,17 @@ Without the front, `uv run calibration_app/fetch_images.py <site_ip>` does the s
 `--cam <ip>` selects a single camera, `--total 20` is for a quick try, `--help` lists the rest.
 
 To work on the front, keep `server.py` running and start `npm run dev` in `front/`.
+
+## 2. Measure the horizontal FOV
+
+"Measure FOV" on a captured PTZ camera, or:
+
+```bash
+uv run calibration_app/estimate_fov.py calibration_app/data/<site_ip>/<date>/<camera_ip>
+```
+
+The end of the sweep sees the start again. The FOV is the one for which the rotations measured
+between the images, from the start to that same view, add up to exactly 360°. The commanded angles
+are not used, and the lens distortion is fitted at the same time. The result goes to `fov.json`,
+with the measured heading of every image. "±" is how much the matching pairs disagree, not a
+guaranteed error.
