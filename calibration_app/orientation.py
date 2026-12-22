@@ -496,10 +496,9 @@ def fit_landmarks(
 # ── patrol poses ─────────────────────────────────────────────────────────────
 
 
-def locate_poses(capture_dir: Path, client) -> dict:
-    """Heading of each patrol pose, from the last image the patrol took. The camera is not moved."""
+def locate_poses(capture_dir: Path, client, camera: dict) -> dict:
+    """Heading of each current patrol pose of the camera, from the last image the patrol took. The camera is not moved."""
     fov = json.loads((capture_dir / "fov.json").read_text())
-    camera = json.loads((capture_dir / "sweep.json").read_text())["camera"]
     f, k, half_w = fov["focal_px"], fov["distortion_k"], fov["image_width_px"] / 2
     T = pan_frame(fov["pan_axis"])
     shots = [(name, h) for name, h in fov["headings_deg"].items() if h is not None]
@@ -508,7 +507,7 @@ def locate_poses(capture_dir: Path, client) -> dict:
     result = {}
     with ThreadPoolExecutor() as pool:
         sweep = list(pool.map(lambda s: detect(capture_dir / s[0]), shots))
-        for pose in camera["poses"]:
+        for pose in camera["poses"] or []:
             image = client.get_latest_image(camera["camera_id"], pose)
             if image is None:
                 result[str(pose)] = {"heading_deg": None, "message": "no recent patrol image"}

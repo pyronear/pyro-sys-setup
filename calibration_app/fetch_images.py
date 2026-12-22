@@ -89,6 +89,8 @@ def existing_captures(site_ip: str) -> dict[str, dict]:
         for name in ("fov", "panorama", "orientation", "poses"):  # written by the next steps
             result = meta.with_name(f"{name}.json")
             capture[name] = json.loads(result.read_text()) if result.exists() else None
+        if capture["panorama"]:
+            capture["panorama"]["version"] = meta.with_name("panorama.json").stat().st_mtime_ns // 1_000_000
         if capture["orientation"]:
             capture["orientation"]["stale"] = capture["orientation"].get("inputs") != orientation_inputs(meta.parent)
         if files and (cam_ip not in best or (capture["complete"] and not best[cam_ip]["complete"])):

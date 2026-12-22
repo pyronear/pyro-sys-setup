@@ -138,8 +138,32 @@ class Turn:
             raise FovError(f"no FOV between {FOV_RANGE[0]}° and {FOV_RANGE[1]}° gives a full turn of 360°")
         return brentq(excess, wide, narrow, xtol=1e-3)
 
+    def distortion(self) -> float:
+        """With the turn closed, the distortion that aligns the matches best."""
+
+        def misalignment(k):
+            try:
+                focal = self.focal(k)
+            except FovError:  # not the right lens, but another distortion may be
+                return 2 * RANSAC_PX
+            return np.minimum(self.solve(focal, k)[2], RANSAC_PX).mean()
+
+        # On a grid first: only a narrow range may be possible
+        grid = np.linspace(-0.2, 0.2, 17)
+        costs = [misalignment(k) for k in grid]
+        best = int(np.argmin(costs))
+        if costs[best] > RANSAC_PX:
+            raise FovError(f"no FOV between {FOV_RANGE[0]}° and {FOV_RANGE[1]}° gives a full turn of 360°")
+        bounds = (grid[max(best - 1, 0)], grid[min(best + 1, len(grid) - 1)])
+        return float(minimize_scalar(misalignment, bounds=bounds, method="bounded", options={"xatol": 1e-3}).x)
+
     def fov(self, focal: float, k: float) -> float:
         return float(np.degrees(2 * np.arctan(self.half_width * (1 + k) / focal)))
+
+
+def from_first_image(loops: list[Pair], broken: list[int]) -> list[Pair]:
+    """Loops whose images are all linked to the first one. `broken` are the images not linked to the next."""
+    return [p for p in loops if not broken or p.j <= broken[0]]
 
 
 def estimate(capture_dir: Path) -> dict:
@@ -179,9 +203,9 @@ def estimate(capture_dir: Path) -> dict:
 
         loops = [p for p in pool.map(match_far, far) if p]
 
-    # A loop is only usable if every image is linked to the next ones in between
+    # The headings start at the first image: a loop after a cut says nothing about them
     broken = [c for c in range(n - 1) if not any(p.i <= c < p.j for p in chain)]
-    usable = [p for p in loops if not any(p.i <= c < p.j for c in broken)]
+    usable = from_first_image(loops, broken)
     if not loops:
         raise FovError("no image of the end of the sweep matches the start: the full turn was not found")
     if not usable:
@@ -192,12 +216,7 @@ def estimate(capture_dir: Path) -> dict:
     chain = [p for p in chain if not any(p.i <= c < p.j for c in broken)]
     turn = Turn(n, half_width, chain, usable)
 
-    # Distortion: with the turn closed, keep the lens that aligns the matches best
-    def misalignment(k):
-        residuals = turn.solve(turn.focal(k), k)[2]
-        return np.minimum(residuals, RANSAC_PX).mean()
-
-    k = float(minimize_scalar(misalignment, bounds=(-0.2, 0.2), method="bounded", options={"xatol": 1e-3}).x)
+    k = turn.distortion()
 
     # A wrong match between two distant places gives a turn that disagrees with the others
     turns = turn.solve(turn.focal(k), k)[1]

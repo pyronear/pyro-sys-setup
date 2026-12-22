@@ -111,9 +111,10 @@ def saved_landmarks(folder: Path) -> list[dict]:
     return (read_json(folder / "orientation.json") or {}).get("landmarks", [])
 
 
-def save_orientation(folder: Path, offset, source: str, landmarks: list[dict], site_ip, terrain=None) -> None:
+def save_orientation(folder: Path, offset, source: str, landmarks: list[dict], site_ip, terrain=None, inputs=None) -> None:
+    """`inputs` are the ones `terrain` was computed from."""
     site = read_json(DATA_DIR / str(site_ip) / "site.json")
-    inputs = orientation_inputs(folder)
+    inputs = inputs or orientation_inputs(folder)
     if not terrain:
         previous = read_json(folder / "orientation.json") or {}
         if terrain := previous.get("terrain"):
@@ -277,12 +278,13 @@ def get_direction(site_ip: IPvAnyAddress, lat: float, lon: float):
 @app.post("/api/sites/{site_ip}/terrain")
 def align_on_terrain(site_ip: IPvAnyAddress, body: CameraRequest):
     folder = capture_dir(site_ip, body.camera_id, "panorama.json")
+    inputs = orientation_inputs(folder)  # before the computation: they may change during it
     sky = from_terrain(site_ip, compute_skyline)
     try:
         terrain = align(folder, sky)
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
-    save_orientation(folder, terrain["offset_deg"], "terrain", saved_landmarks(folder), site_ip, terrain)
+    save_orientation(folder, terrain["offset_deg"], "terrain", saved_landmarks(folder), site_ip, terrain, inputs)
 
 
 @app.post("/api/sites/{site_ip}/orientation")
@@ -299,8 +301,12 @@ def set_orientation(site_ip: IPvAnyAddress, body: OrientationRequest):
 def measure_poses(site_ip: IPvAnyAddress, body: CameraRequest):
     """Locate the patrol poses with the last patrol images. The camera is not moved."""
     folder = capture_dir(site_ip, body.camera_id, "panorama.json")
+    # The poses may have changed since the capture
+    camera = next((c for c in get_cameras(str(site_ip)) if c["camera_id"] == body.camera_id), None)
+    if not camera:
+        raise HTTPException(404, "No such camera")
     try:
-        locate_poses(folder, connect(str(site_ip)))
+        locate_poses(folder, connect(str(site_ip)), camera)
     except requests.RequestException as e:
         raise HTTPException(502, f"Could not get the patrol images from {site_ip}: {e}") from e
 

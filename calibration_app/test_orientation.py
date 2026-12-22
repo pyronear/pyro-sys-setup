@@ -24,6 +24,7 @@ from PIL import Image
 
 import fetch_images
 import server
+from estimate_fov import Pair, Turn, from_first_image
 from orientation import align, align_line, bearing, fit_landmarks, level, locate_poses, place_seen, sky_limit, wrap
 
 OFFSET, TILT = 101.0, (-6.0, -8.0, 0.3)  # a camera on a roof
@@ -81,6 +82,27 @@ azimuth, distance = bearing(45, 5, place["lat"], place["lon"])
 assert abs(azimuth - 123.4) < 0.01 and abs(distance - 5000) < 5
 assert place_seen(45, 5, depth, 123.4, 10) is None and place_seen(45, 5, depth, 123.4, -35) is None
 
+# The FOV is found up to the limits of the range, where most distortions are impossible
+for fov_deg in (35.5, 55, 79):
+    focal = 640 / np.tan(np.radians(fov_deg / 2))
+
+    def seen_after(i, j, step=10.0):
+        """Points of image i, and where they are in image j."""
+        angle = np.radians((j - i) * step)
+        a = np.stack([rng.uniform(-300, 640, 80), rng.uniform(-300, 300, 80)], 1)
+        x, z = a[:, 0] / focal, 1.0
+        x, z = x * np.cos(angle) - z * np.sin(angle), x * np.sin(angle) + z * np.cos(angle)
+        return Pair(i, j, a, np.stack([x / z, a[:, 1] / focal / z], 1) * focal)
+
+    turn = Turn(41, 640, [seen_after(i, i + 1) for i in range(40)], [seen_after(i, i + 36) for i in range(5)])
+    k = turn.distortion()
+    assert abs(turn.fov(turn.focal(k), k) - fov_deg) < 0.1, fov_deg
+
+# A full turn that is not linked to the first image cannot be used
+loops = [Pair(0, 36, None, None), Pair(4, 40, None, None)]
+assert from_first_image(loops, []) == loops and from_first_image(loops, [38]) == loops[:1]
+assert from_first_image(loops[1:], [0]) == []
+
 # Only sky, or only ground, is not a horizon
 assert not sky_limit(np.full((100, 400, 3), 200, np.uint8)).any()
 assert not sky_limit(np.full((100, 400, 3), 30, np.uint8)).any()
@@ -106,7 +128,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # The saved tilt always goes with the saved offset, and a changed input makes both out of date
     site_file = folder.parent.parent / "site.json"
     site_file.write_text('{"lat": 45, "lon": 5, "mast_m": 5}')
-    camera = {"id": "0", "camera_id": "cam", "type": "static", "poses": [0, 1], "azimuths": []}
+    camera = {"id": "0", "camera_id": "cam", "type": "static", "poses": [], "azimuths": []}
     sweep = {"camera": camera, "total_deg": 0, "step_deg": 10, "images": [{"file": "a.jpg"}]}
     (folder / "sweep.json").write_text(json.dumps(sweep))
     terrain = {"offset_deg": OFFSET, "tilt": list(TILT), "confident": False}
@@ -141,7 +163,7 @@ with tempfile.TemporaryDirectory() as tmp:
         def get_latest_image(self, _, pose):
             return Image.fromarray(cv2.cvtColor((scene, zoomed)[pose], cv2.COLOR_BGR2RGB))
 
-    poses = locate_poses(folder, Client())
+    poses = locate_poses(folder, Client(), {"camera_id": "cam", "poses": [0, 1]})  # not those of the capture
     print(poses)
     assert abs(wrap(poses["0"]["heading_deg"])) < 0.05 and "single image" in poses["0"]["message"]
     assert poses["1"]["heading_deg"] is None and "zoom" in poses["1"]["message"]
