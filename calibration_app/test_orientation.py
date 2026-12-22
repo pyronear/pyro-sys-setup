@@ -1,0 +1,148 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = [
+#     "pyro-camera-api-client @ git+https://github.com/pyronear/pyro-engine.git@develop#subdirectory=pyro_camera_api/client",
+#     "requests",
+#     "fastapi",
+#     "uvicorn",
+#     "pillow",
+#     "numpy",
+#     "opencv-python-headless",
+#     "scipy",
+# ]
+# ///
+"""Checks of the orientation on made-up data, no camera needed: uv run calibration_app/test_orientation.py"""
+
+import json
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+import cv2
+import numpy as np
+from PIL import Image
+
+import fetch_images
+import server
+from orientation import align, align_line, bearing, fit_landmarks, level, locate_poses, place_seen, sky_limit, wrap
+
+OFFSET, TILT = 101.0, (-6.0, -8.0, 0.3)  # a camera on a roof
+azimuths = np.radians(np.arange(0, 360, 0.1))
+rng = np.random.default_rng(0)
+sky = 5 + sum(rng.normal(0, 4 / k) * np.sin(k * azimuths + rng.uniform(0, 6)) for k in range(1, 25))
+
+
+def seen_by_camera(sky):
+    """Elevation of the horizon at each heading of the tilted camera."""
+    elevations = np.arange(-30, 30, 0.05)[:, None]
+    heading, elevation = level(np.arange(3600) * 0.1, np.broadcast_to(elevations, (1200, 3600)), TILT)
+    above = elevation > np.interp((heading + OFFSET) % 360, np.arange(3600) * 0.1, sky, period=360)
+    return elevations[above.argmax(0), 0]
+
+
+limit = seen_by_camera(sky) + rng.normal(0, 0.1, 3600)
+limit[300:1100] = np.maximum(limit[300:1100], 9)  # a roof
+limit[2700:3300] = np.nan  # trees up to the top of the image
+found = align_line(limit, sky)
+print(found)
+assert found["confident"]
+assert abs(wrap(found["offset_deg"] - OFFSET)) < 0.2
+assert np.abs(np.subtract(found["tilt"], TILT)).max() < 0.3
+
+assert not align_line(limit, sky[::-1])["confident"], "another place"
+assert not align_line(seen_by_camera(np.zeros(3600)), np.zeros(3600))["confident"], "flat country"
+
+# Landmarks at several heights give the same offset only if the tilt is used
+marks = [{"heading_deg": h, "elevation_deg": e, "azimuth_deg": float(level(h, e, TILT)[0] + OFFSET) % 360}
+         for h, e in ((10, 8), (120, -9), (250, 3))]
+offset, fitted = fit_landmarks(marks, None, tilt=TILT)
+assert abs(offset - OFFSET) < 0.01 and all(abs(m["error_deg"]) < 0.01 for m in fitted)
+assert max(abs(m["error_deg"]) for m in fit_landmarks(marks, None)[1]) > 0.3
+
+# The same ridge seen twice, 2° apart: nothing can tell which one is right
+ridge = np.where(np.abs(np.arange(3600) - 1800) < 60, 4 + np.sin(np.arange(3600) / 7), np.nan)
+twins = np.zeros(3600)
+for shift in (1000, 1020):
+    twins = np.maximum(twins, np.nan_to_num(np.roll(ridge, shift), nan=0))
+found = align_line(ridge, twins)
+print("twin ridges", found)
+assert not found["confident"] and found["uncertainty_deg"] >= 2
+
+# Trees and roofs that happen to look like the terrain of another direction
+fake = np.roll(sky, -1200)
+found = align_line(np.where(fake > sky + 1, fake, np.nan), sky)
+print("obstacles that look like the terrain", found)
+
+# A direction gives a place of the map, or nothing in the sky and too close to the camera
+depth = np.full((800, 3600), 5000.0)
+depth[:400], depth[700:] = np.inf, 0
+place = place_seen(45, 5, depth, 123.4, -10)
+azimuth, distance = bearing(45, 5, place["lat"], place["lon"])
+assert abs(azimuth - 123.4) < 0.01 and abs(distance - 5000) < 5
+assert place_seen(45, 5, depth, 123.4, 10) is None and place_seen(45, 5, depth, 123.4, -35) is None
+
+# Only sky, or only ground, is not a horizon
+assert not sky_limit(np.full((100, 400, 3), 200, np.uint8)).any()
+assert not sky_limit(np.full((100, 400, 3), 30, np.uint8)).any()
+
+with tempfile.TemporaryDirectory() as tmp:
+    folder = Path(tmp) / "10.0.0.1" / "20260101_000000" / "cam"
+    folder.mkdir(parents=True)
+
+    # From the image of a panorama: textured ground under a bright sky, black borders
+    top, height = 25, 800
+    row = (top - limit) * 20
+    rows = np.arange(height)[:, None]
+    ground = rows > np.interp(np.arange(7200) / 2, np.arange(3600), np.nan_to_num(row, nan=0))
+    texture = cv2.GaussianBlur(rng.normal(80, 60, (height, 7200)).astype(np.float32), (0, 0), 1.5)
+    image = np.where(ground, np.clip(texture, 20, 140), 210).astype(np.uint8)
+    image[:20] = image[-30:] = 0
+    cv2.imwrite(str(folder / "panorama.jpg"), image)
+    (folder / "panorama.json").write_text(json.dumps({"height": height, "top_deg": top}))
+    found = align(folder, sky)
+    print("from an image", found)
+    assert found["confident"] and abs(wrap(found["offset_deg"] - OFFSET)) < 0.5
+
+    # The saved tilt always goes with the saved offset, and a changed input makes both out of date
+    site_file = folder.parent.parent / "site.json"
+    site_file.write_text('{"lat": 45, "lon": 5, "mast_m": 5}')
+    camera = {"id": "0", "camera_id": "cam", "type": "static", "poses": [0, 1], "azimuths": []}
+    sweep = {"camera": camera, "total_deg": 0, "step_deg": 10, "images": [{"file": "a.jpg"}]}
+    (folder / "sweep.json").write_text(json.dumps(sweep))
+    terrain = {"offset_deg": OFFSET, "tilt": list(TILT), "confident": False}
+    marks = [{k: m[k] for k in ("heading_deg", "elevation_deg", "azimuth_deg")} for m in marks]
+    with patch.object(server, "DATA_DIR", Path(tmp)), patch.object(fetch_images, "DATA_DIR", Path(tmp)):
+        def saved():
+            return fetch_images.existing_captures("10.0.0.1")["cam"]["orientation"]
+
+        server.save_orientation(folder, OFFSET, "terrain", [], "10.0.0.1", terrain)
+        assert saved()["tilt"] == list(TILT) and not saved()["stale"]
+        server.save_orientation(folder, None, "landmarks", marks, "10.0.0.1")
+        assert saved()["tilt"] == list(TILT)
+        far = [{**m, "azimuth_deg": (m["azimuth_deg"] + 90) % 360} for m in marks]
+        server.save_orientation(folder, None, "landmarks", far, "10.0.0.1")
+        assert saved()["tilt"] == [0, 0, 0]
+        site_file.write_text('{"lat": 45.1, "lon": 5, "mast_m": 5}')
+        assert saved()["stale"]
+        server.save_orientation(folder, 100, "manual", [], "10.0.0.1")
+        assert saved()["stale"], "a small adjustment does not make the terrain alignment valid again"
+        server.save_orientation(folder, OFFSET, "terrain", [], "10.0.0.1", terrain)
+        assert not saved()["stale"]
+
+    # A patrol image with another zoom is refused, the same view is located
+    scene = cv2.GaussianBlur(rng.integers(0, 255, (720, 1280, 3)).astype(np.float32), (0, 0), 3)
+    scene = cv2.normalize(scene, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
+    cv2.imwrite(str(folder / "a.jpg"), scene)
+    fov = {"focal_px": 1300, "distortion_k": 0, "image_width_px": 1280, "pan_axis": [0, -1, 0], "headings_deg": {"a.jpg": 0}}
+    (folder / "fov.json").write_text(json.dumps(fov))
+    zoomed = cv2.resize(scene[180:540, 320:960], (1280, 720), interpolation=cv2.INTER_CUBIC)
+
+    class Client:
+        def get_latest_image(self, _, pose):
+            return Image.fromarray(cv2.cvtColor((scene, zoomed)[pose], cv2.COLOR_BGR2RGB))
+
+    poses = locate_poses(folder, Client())
+    print(poses)
+    assert abs(wrap(poses["0"]["heading_deg"])) < 0.05 and "single image" in poses["0"]["message"]
+    assert poses["1"]["heading_deg"] is None and "zoom" in poses["1"]["message"]
+print("ok")
