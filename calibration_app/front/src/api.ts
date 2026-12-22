@@ -22,6 +22,8 @@ export type Panorama = {
   px_per_deg: number;
   top_deg: number;
   first_file: string;
+  /** Changes when the panorama is built again. */
+  version: number;
 };
 
 export type Landmark = {

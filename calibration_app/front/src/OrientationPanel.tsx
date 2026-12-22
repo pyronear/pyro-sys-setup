@@ -284,9 +284,9 @@ export function OrientationPanel({ site, camera, capture, panorama, position, on
   const doubtful = !saved || saved.stale || (saved.source === "terrain" && !terrain?.confident);
   const poses = capture.poses;
   const sight = picked && azimuthOf(picked.heading_deg, picked.elevation_deg);
-  const url = imageUrl(site, id, capture, "panorama.jpg");
+  const url = `${imageUrl(site, id, capture, "panorama.jpg")}?v=${panorama.version}`;
   const reliefUrl = showRelief && saved && position
-    ? reliefViewUrl(site, id, [position.lat, position.lon, position.mast_m, offset, ...tilt])
+    ? reliefViewUrl(site, id, [panorama.version, position.lat, position.lon, position.mast_m, offset, ...tilt])
     : null;
   useEffect(() => setRelief("loading"), [reliefUrl]);
 

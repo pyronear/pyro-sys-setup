@@ -1,4 +1,4 @@
-import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import {
   type Camera, type SiteState,
   cancelCapture, getCameras, getState, startCapture,
@@ -44,8 +44,12 @@ export function App() {
 
   const siteIp = site?.ip;
   const running = state?.job?.running ?? false;
+  const shownSite = useRef(siteIp);
+  shownSite.current = siteIp;
   const refresh = useCallback(async () => {
-    if (siteIp) setState(await getState(siteIp));
+    if (!siteIp) return;
+    const siteState = await getState(siteIp);
+    if (shownSite.current === siteIp) setState(siteState); // another site may have been opened since
   }, [siteIp]);
 
   useEffect(() => {
