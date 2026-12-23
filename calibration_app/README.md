@@ -12,7 +12,8 @@ with the relief around it.
 
 - [uv](https://docs.astral.sh/uv/) and Node.js 20.19+ on your computer.
 - Access to the site through the VPN, with the
-  [pyro-engine](https://github.com/pyronear/pyro-engine) camera API running on port 8081.
+  [pyro-engine](https://github.com/pyronear/pyro-engine) camera API running on port 8081. It needs the
+  maintenance mode (pyronear/pyro-engine#510).
 - A camera that works in the API. It needs no azimuth, and no patrol pose except for the last step.
 - The position of the camera, within about 10 m, and its height above the ground.
 - An internet connection, for the relief and the maps.
@@ -41,10 +42,12 @@ Enter the IP of the site and click **List cameras**, then capture all the camera
 Each PTZ camera takes one image every 10° over 400°, in about 7 minutes.
 
 > [!WARNING]
-> **The site detects no fire during the capture**, even for a single camera. The patrols are restarted
-> at the end, including after an error, "Stop capture" or Ctrl-C on the server.
+> **The site detects no fire during the capture**, even for a single camera. The app puts the site in
+> maintenance, which stops the patrols and pauses the detection. Both come back at the end, including
+> after an error, "Stop capture" or Ctrl-C on the server. If your computer is disconnected, the
+> maintenance ends by itself within 15 minutes.
 
-- A capture is refused when somebody is watching a live stream.
+- A capture is refused when somebody is watching a live stream, or when the site is already in maintenance.
 - Without any patrol pose, the turn starts from where the camera is: point it at the horizon first.
 - A new capture never deletes the others.
 
@@ -102,6 +105,8 @@ the camera. Do it again when the poses change. If the camera itself was moved, s
 | Cannot reach the camera API | Check the VPN and the IP of the site. |
 | Nothing happens on "List cameras" | The IP is empty (the grey text is an example), or the page is older than the server: reload it. |
 | Somebody is watching a live stream | Wait until the stream is closed. |
+| This site has no maintenance mode | Update pyro-engine on the site. |
+| A maintenance is already in progress | Somebody else is working on the site: ask them, or wait until it ends. |
 | FOV not measured | Look at the images: fog, night, or a camera that did not turn. Capture again. |
 | Doubtful terrain alignment | Check the position and the height, then use landmarks. |
 | Out of date | The position, the FOV or the relief data changed: align again. |

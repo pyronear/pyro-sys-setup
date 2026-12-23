@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 import cv2
 import numpy as np
+import requests
 from PIL import Image
 
 import fetch_images
@@ -174,4 +175,83 @@ with tempfile.TemporaryDirectory() as tmp:
     kept = locate_poses(folder, dark, {"camera_id": "cam", "poses": [0, 1]})
     assert kept["0"]["heading_deg"] == poses["0"]["heading_deg"] and "night" in kept["0"]["message"]
     assert kept["1"]["heading_deg"] is None and "night" in kept["1"]["message"]
+
+
+class Site:
+    """Camera API of a site with two patrolling cameras."""
+
+    def __init__(self, maintenance=False, remaining_s=900, fail_at=None, has_maintenance=True):
+        self.active, self.remaining_s, self.fail_at, self.has_maintenance = maintenance, remaining_s, fail_at, has_maintenance
+        self.calls, self.images, self.streams = [], 0, []
+
+    def get_maintenance(self):
+        if not self.has_maintenance:
+            response = requests.Response()
+            response.status_code = 404
+            raise requests.HTTPError(response=response)
+        return {"active": self.active, "remaining_s": self.remaining_s}
+
+    def start_maintenance(self, minutes):
+        self.calls.append("start_maintenance")
+        self.active, self.remaining_s = True, minutes * 60
+        return {"active": True, "patrols": {"cam": "stopped", "other": "stopped"}}
+
+    def stop_maintenance(self):
+        self.calls.append("stop_maintenance")
+        self.active = False
+
+    def get_patrol_status(self, _):
+        return {"patrol_running": not self.active}
+
+    def start_patrol(self, _):
+        assert not self.active, "the API refuses a patrol during a maintenance"
+        self.calls.append("start_patrol")
+
+    def capture_jpeg(self, *_, **__):
+        self.images += 1
+        self.remaining_s -= 300
+        if self.images == self.fail_at:
+            self.active = False
+        return b""
+
+    def get_stream_status(self):
+        return {"active_pipelines": self.streams, "active_ffmpeg": []}
+
+    def get_speed_tables(self, _):
+        return {"pan_speeds": {"1": 1.5}}
+
+    def get_azimuth(self, _):
+        return {"azimuth_deg": 0, "source": "tracked", "zoom": 0, "h_fov_deg": 54.2}
+
+    def goto_preset(self, *_):
+        assert self.active, "the camera moved before the patrols were stopped"
+
+    def move_by_degrees(self, *_, **__):
+        assert self.active, "the camera moved before the patrols were stopped"
+        return {}
+
+
+def capture(site):
+    camera = {"id": "0", "camera_id": "cam", "adapter": "reolink", "type": "ptz", "poses": [0]}
+    with tempfile.TemporaryDirectory() as tmp, patch.object(fetch_images, "DATA_DIR", Path(tmp)):
+        run = fetch_images.SiteCapture(site, "10.0.0.1", [camera], fetch_images.Settings(total=60, settle=0))
+        return run.run(), run.progress["cam"]["message"]
+
+
+# The maintenance is extended when it gets short, ended at the end, and the patrol comes back
+site = Site()
+assert capture(site) == (True, "")
+assert site.calls.count("start_maintenance") > 1 and site.calls[-2:] == ["stop_maintenance", "start_patrol"]
+# Somebody else's maintenance, or a site without this mode: nothing is touched
+for site, reason in ((Site(maintenance=True), "already in progress"), (Site(has_maintenance=False), "update pyro-engine")):
+    done, message = capture(site)
+    assert not done and reason in message and not site.calls
+# Ended by somebody else, or a stream opened during the capture: it stops, and gives the site back
+site = Site(fail_at=3)
+done, message = capture(site)
+assert not done and site.images == 3 and "start_patrol" in site.calls, message
+site = Site()
+site.streams = ["other"]
+done, message = capture(site)
+assert not done and "live stream" in message and site.calls[-2:] == ["stop_maintenance", "start_patrol"]
 print("ok")

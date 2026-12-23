@@ -18,9 +18,9 @@ Images go to calibration_app/data/<site_ip>/<date>/<camera_ip>/deg_<angle>.jpg, 
 sweep.json next to them. <angle> is the commanded angle: PTZ moves are timed, so the real
 one drifts a little and has to be measured from the images.
 
-THE SITE DETECTS NOTHING DURING THE CAPTURE. pyro-engine restarts a stopped patrol by itself
-unless a stream is active somewhere on the site, so one is kept open on the first PTZ camera
-(the API allows a single stream per site). Presets are never written.
+THE SITE DETECTS NOTHING DURING THE CAPTURE. The camera API is put in maintenance, which stops the
+patrols and pauses pyro-engine. The maintenance is short and extended while the capture works, so it
+ends by itself if this computer is disconnected. Presets are never written.
 """
 
 import argparse
@@ -40,6 +40,7 @@ from pyro_camera_api_client.client import PyroCameraAPIClient
 API_PORT = 8081
 DATA_DIR = Path(__file__).parent / "data"
 DIRECTION = "Right"
+MAINTENANCE_MIN = 15  # how long the site stays blind if this program dies
 
 
 @dataclass
@@ -115,8 +116,8 @@ class SiteCapture:
         }
         ptz = [c["camera_id"] for c in cameras if c["type"] == "ptz"]
         self._ptz = ptz
-        self._stream_cam = ptz[0] if ptz else None
-        self._stream_lock = threading.Lock()
+        self._in_maintenance = False
+        self._maintenance_lock = threading.Lock()
 
     def _n_images(self, cam: dict) -> int:
         return round(self.settings.total / self.settings.step) + 1 if cam["type"] == "ptz" else 1
@@ -126,8 +127,8 @@ class SiteCapture:
         patrolling: list[str] = []
         try:
             patrolling = [ip for ip in self._ptz if self.client.get_patrol_status(ip)["patrol_running"]]
-            if self._stream_cam:
-                self._hold_stream()
+            if self._ptz:
+                self._start_maintenance()
             with ThreadPoolExecutor(len(self.cameras)) as pool:
                 try:
                     list(pool.map(self._capture_camera, self.cameras))
@@ -142,13 +143,28 @@ class SiteCapture:
             self._release(patrolling)
         return all(s["status"] == "done" for s in self.progress.values())
 
-    def _hold_stream(self) -> None:
-        """Keep our stream open, without ever taking the place of somebody else's."""
-        with self._stream_lock:
-            others = [ip for ip in active_streams(self.client) if ip != self._stream_cam]
-            if others:
-                raise CaptureAborted(f"somebody is watching a live stream on {others[0]}")
-            self.client.start_stream(self._stream_cam)  # no-op when it is already running
+    def _start_maintenance(self) -> None:
+        """Stop every patrol and pause the detection, without ever taking over somebody else's maintenance."""
+        try:
+            active = self.client.get_maintenance()["active"]
+        except requests.HTTPError as e:
+            if e.response.status_code != 404:
+                raise
+            raise CaptureAborted("this site has no maintenance mode, update pyro-engine first") from e
+        if active:
+            raise CaptureAborted("a maintenance is already in progress on this site")
+        self._in_maintenance = True  # even without an answer, it may have started
+        patrols = self.client.start_maintenance(MAINTENANCE_MIN)["patrols"]
+        if busy := [ip for ip, state in patrols.items() if state != "stopped"]:
+            raise CaptureAborted(f"the patrol of {busy[0]} did not stop, try again")
+
+    def _extend_maintenance(self) -> None:
+        with self._maintenance_lock:
+            state = self.client.get_maintenance()
+            if not state["active"]:
+                raise CaptureAborted("the maintenance was ended by somebody else")
+            if state["remaining_s"] < MAINTENANCE_MIN * 60 / 2:
+                self.client.start_maintenance(MAINTENANCE_MIN)
 
     def _check(self, cam_ip: str) -> None:
         """Check that nothing else drives the camera."""
@@ -156,7 +172,9 @@ class SiteCapture:
             raise CaptureAborted("cancelled")
         if self.client.get_patrol_status(cam_ip)["patrol_running"]:
             raise CaptureAborted("the patrol restarted during the sweep, try again")
-        self._hold_stream()
+        if streaming := active_streams(self.client):
+            raise CaptureAborted(f"somebody is watching a live stream on {streaming[0]}")
+        self._extend_maintenance()
 
     def _capture_camera(self, cam: dict) -> None:
         cam_ip = cam["camera_id"]
@@ -181,14 +199,6 @@ class SiteCapture:
     def _sweep(self, cam: dict, out_dir: Path) -> int:
         """Sweep one PTZ camera and return the number of missing images."""
         cam_ip, s = cam["camera_id"], self.settings
-        try:
-            stopped = self.client.stop_patrol(cam_ip)["status"] == "stopped"
-        except requests.HTTPError as e:
-            if e.response.status_code != 404:  # 404: no patrol was ever started
-                raise
-            stopped = True
-        if not stopped:
-            raise CaptureAborted("the patrol did not stop")
         if cam.get("poses"):
             self.client.goto_preset(cam_ip, cam["poses"][0])
         else:
@@ -262,7 +272,7 @@ class SiteCapture:
         tmp.replace(out_dir / "sweep.json")  # the web app may be reading it
 
     def _release(self, patrolling: list[str]) -> None:
-        """Close our stream and restore the patrols. Each step is tried whatever happens."""
+        """End our maintenance and restore the patrols. Each step is tried whatever happens."""
 
         def attempt(name, action, *args):
             try:
@@ -270,12 +280,9 @@ class SiteCapture:
             except Exception as e:
                 self.warnings.append(f"could not {name}: {e}")
 
-        def close_stream():
-            if self._stream_cam in active_streams(self.client):  # stop_stream closes anybody's stream
-                self.client.stop_stream()
-
-        if self._stream_cam:
-            attempt("close the stream", close_stream)
+        if not self._in_maintenance:
+            return  # nothing was touched
+        attempt(f"end the maintenance, it ends by itself within {MAINTENANCE_MIN} min", self.client.stop_maintenance)
         for cam in self.cameras:
             cam_ip = cam["camera_id"]
             if cam_ip in patrolling:  # the patrol starts by going to the first pose
