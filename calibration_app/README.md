@@ -39,7 +39,7 @@ uv run calibration_app/server.py
 ### 1. Capture
 
 Enter the IP of the site and click **List cameras**, then capture all the cameras or a single one.
-Each PTZ camera takes one image every 10° over 400°, in about 7 minutes.
+Each PTZ camera takes one image every 10° over 400°, in about 10 minutes.
 
 > [!WARNING]
 > **The site detects no fire during the capture**, even for a single camera. The app puts the site in

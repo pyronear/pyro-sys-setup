@@ -93,7 +93,7 @@ export function App() {
                   {captured} of {site.cameras.length} already captured.{" "}
                   {running
                     ? "The site detects no fire until the capture ends."
-                    : "The site detects no fire during a capture, about 7 minutes."}
+                    : "The site detects no fire during a capture, about 10 minutes."}
                 </p>
               </div>
               {running ? (
