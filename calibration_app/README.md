@@ -56,6 +56,10 @@ Each PTZ camera takes one image every 10° over 400°, in about 10 minutes.
 Click **Measure FOV**. The app finds the field of view that makes the turn exactly 360°, and builds the
 panorama. Check that the two images shown side by side are the same view.
 
+A wall close to the camera distorts the measure, and some images match nothing. The app replaces these
+steps of the turn by the mean of the others, and says how many. Above half of the turn, it warns that the
+FOV is not reliable.
+
 ### 3. Orient the camera
 
 1. Enter the position of the site (`latitude, longitude`) and the height of the camera, then save.
@@ -108,6 +112,7 @@ the camera. Do it again when the poses change. If the camera itself was moved, s
 | This site has no maintenance mode | Update pyro-engine on the site. |
 | A maintenance is already in progress | Somebody else is working on the site: ask them, or wait until it ends. |
 | FOV not measured | Look at the images: fog, night, or a camera that did not turn. Capture again. |
+| Too many steps replaced | Something close hides most of the view: do not use this FOV. |
 | Doubtful terrain alignment | Check the position and the height, then use landmarks. |
 | Out of date | The position, the FOV or the relief data changed: align again. |
 | No recent patrol image | Wait for a full patrol, then locate the poses again. |

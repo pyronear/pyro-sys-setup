@@ -9,7 +9,11 @@ export type Camera = {
 
 export type Fov = {
   fov_x_deg: number;
-  fov_x_spread_deg: number;
+  fov_x_uncertainty_deg: number;
+  /** Steps that the images could not measure: something close, or no match. */
+  replaced_steps: [string, string][];
+  steps: number;
+  reliable: boolean;
   api_fov_x_deg: number | null;
   loops: number;
   loop_start: string;

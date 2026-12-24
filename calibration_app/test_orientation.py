@@ -25,7 +25,7 @@ from PIL import Image
 
 import fetch_images
 import server
-from estimate_fov import Pair, Turn, from_first_image
+from estimate_fov import FovError, Pair, Turn
 from orientation import align, align_line, bearing, fit_landmarks, level, locate_poses, place_seen, sky_limit, wrap
 
 OFFSET, TILT = 101.0, (-6.0, -8.0, 0.3)  # a camera on a roof
@@ -95,14 +95,28 @@ for fov_deg in (35.5, 55, 79):
         x, z = x * np.cos(angle) - z * np.sin(angle), x * np.sin(angle) + z * np.cos(angle)
         return Pair(i, j, a, np.stack([x / z, a[:, 1] / focal / z], 1) * focal)
 
-    turn = Turn(41, 640, [seen_after(i, i + 1) for i in range(40)], [seen_after(i, i + 36) for i in range(5)])
+    turn = Turn(list(range(0, 410, 10)), 640, [seen_after(i, i + 1) for i in range(40)], [seen_after(i, i + 36) for i in range(5)])
     k = turn.distortion()
     assert abs(turn.fov(turn.focal(k), k) - fov_deg) < 0.1, fov_deg
 
-# A full turn that is not linked to the first image cannot be used
-loops = [Pair(0, 36, None, None), Pair(4, 40, None, None)]
-assert from_first_image(loops, []) == loops and from_first_image(loops, [38]) == loops[:1]
-assert from_first_image(loops[1:], [0]) == []
+# A close wall makes some steps look larger, and two images may not match: the FOV must not change
+focal = 640 / np.tan(np.radians(26))
+chain = [seen_after(i, i + 1, 11.5 if 10 <= i < 20 else 10.0) for i in range(40) if i != 30]
+loops = [seen_after(i, i + 36) for i in range(5)]
+turn = Turn(list(range(0, 410, 10)), 640, chain, loops)
+k = turn.distortion()
+assert abs(turn.fov(turn.focal(k), k) - 52) > 1, "the wall has no effect: this checks nothing"
+while turn.replace_steps(turn.focal(k), k):
+    k = turn.distortion()
+assert turn.replaced == [*range(10, 20), 30]
+assert abs(turn.fov(turn.focal(k), k) - 52) < 0.1
+assert np.abs(np.diff(turn.solve(turn.focal(k), k)[0]) - 10).max() < 0.05
+
+try:
+    Turn([0, 10, 20], 640, [], [])
+    raise AssertionError("no match at all must be refused")
+except FovError:
+    pass
 
 # Only sky, or only ground, is not a horizon
 assert not sky_limit(np.full((100, 400, 3), 200, np.uint8)).any()

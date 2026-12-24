@@ -11,6 +11,8 @@ Measure the horizontal FOV of a PTZ camera from its sweep, by closing the full t
    rotation between two images, hence the heading of every image. The commanded angles are not used.
 2. Find the images of the end of the sweep that see the start again: they close a full turn.
 3. The right focal length is the one for which that turn measures 360°.
+4. A wall close to the camera moves too much between two images, and a few images match nothing. The
+   motor is regular, so these steps are replaced by the mean of the others.
 
 A radial distortion term is fitted at the same time: it is the one that aligns the matches best.
 The result is saved in fov.json, next to the images.
@@ -34,6 +36,9 @@ MIN_INLIERS = 40
 RANSAC_PX = 3.0
 STATIC_PX = 1.5  # what moves less than this between two poses is on the lens (dirt, overlay)
 MAX_POINTS = 400  # per pair
+STEP_TOLERANCE_DEG = 0.3  # the steps of the motor vary by about 0.1°
+MAX_REPLACED = 1 / 2  # of the steps: above, the median step may be a wrong one too
+FOV_ACCURACY_DEG = 0.1  # at best: scatter of the FOV over seven cameras with the same lens
 
 
 class FovError(RuntimeError):
@@ -105,17 +110,26 @@ def rotation(pair: Pair, focal: float, k: float, half_width: float):
 class Turn:
     """Headings of the images and size of the full turn, for a given lens."""
 
-    def __init__(self, n_images: int, half_width: float, chain: list[Pair], loops: list[Pair]):
-        self.n, self.half_width, self.chain, self.loops = n_images, half_width, chain, loops
+    def __init__(self, commanded: list[float], half_width: float, chain: list[Pair], loops: list[Pair]):
+        self.n, self.half_width, self.chain, self.loops = len(commanded), half_width, chain, loops
+        self.commanded = np.diff(commanded)
+        # Steps between an image and the next that no match measures
+        self.replaced = [c for c in range(self.n - 1) if not any(p.i <= c < p.j for p in chain)]
+        if self.n - 1 - len(self.replaced) < 2:
+            raise FovError("the images do not match each other")
 
     def solve(self, focal: float, k: float):
         # The rotation angle is the pan angle whatever the tilt of the camera
         fits = [rotation(p, focal, k, self.half_width) for p in self.chain]
         axis = np.sum([v for v, _ in fits], axis=0)
         axis /= np.linalg.norm(axis)
-        A = np.zeros((len(self.chain) + 1, self.n))
-        y = np.zeros(len(self.chain) + 1)
+        A = np.zeros((len(self.chain) + 1 + len(self.replaced), self.n))
+        y = np.zeros(len(A))
         A[-1, 0] = 1  # the first image is the origin
+        # Turned for 1° commanded. Pairs further apart count less: they are fewer around a replaced step
+        ratio = np.mean([np.degrees(v @ axis) / self.commanded[p.i:p.j].sum() for p, (v, _) in zip(self.chain, fits)])
+        for row, c in enumerate(self.replaced, len(self.chain)):
+            A[row, c], A[row, c + 1], y[row] = -1, 1, ratio * self.commanded[c]
         for row, (p, (v, _)) in enumerate(zip(self.chain, fits)):
             w = np.sqrt(len(p.a))
             A[row, p.i], A[row, p.j], y[row] = -w, w, w * np.degrees(v @ axis)
@@ -125,6 +139,19 @@ class Turn:
             for p in self.loops
         ])
         return headings, turns, np.concatenate([r for _, r in fits]), axis
+
+    def replace_steps(self, focal: float, k: float) -> bool:
+        """Stop using the matches of the steps that differ from the others. True if there were any."""
+        steps = np.diff(self.solve(focal, k)[0])
+        measured = np.setdiff1d(np.arange(self.n - 1), self.replaced)
+        error = steps - np.median((steps / self.commanded)[measured]) * self.commanded
+        wrong = [int(c) for c in measured if abs(error[c]) > STEP_TOLERANCE_DEG]
+        if len(measured) - len(wrong) < 2:
+            raise FovError("the steps of the sweep are all different: the full turn cannot be measured")
+        self.chain = [p for p in self.chain if not any(p.i <= c < p.j for c in wrong)]
+        # A step may also lose its only pair
+        self.replaced = [c for c in range(self.n - 1) if not any(p.i <= c < p.j for p in self.chain)]
+        return bool(wrong)
 
     def focal(self, k: float, loop: int | None = None) -> float:
         """Focal length that makes the turn 360°: on one loop, or on the median of all."""
@@ -159,11 +186,6 @@ class Turn:
 
     def fov(self, focal: float, k: float) -> float:
         return float(np.degrees(2 * np.arctan(self.half_width * (1 + k) / focal)))
-
-
-def from_first_image(loops: list[Pair], broken: list[int]) -> list[Pair]:
-    """Loops whose images are all linked to the first one. `broken` are the images not linked to the next."""
-    return [p for p in loops if not broken or p.j <= broken[0]]
 
 
 def estimate(capture_dir: Path) -> dict:
@@ -203,33 +225,37 @@ def estimate(capture_dir: Path) -> dict:
 
         loops = [p for p in pool.map(match_far, far) if p]
 
-    # The headings start at the first image: a loop after a cut says nothing about them
-    broken = [c for c in range(n - 1) if not any(p.i <= c < p.j for p in chain)]
-    usable = from_first_image(loops, broken)
     if not loops:
         raise FovError("no image of the end of the sweep matches the start: the full turn was not found")
-    if not usable:
-        names = ", ".join(shots[c]["file"] for c in broken)
-        raise FovError(f"the full turn is cut, these images do not match the next ones: {names}")
 
     half_width = features[0][0][0] / 2
-    chain = [p for p in chain if not any(p.i <= c < p.j for c in broken)]
-    turn = Turn(n, half_width, chain, usable)
-
+    turn = Turn(commanded, half_width, chain, loops)
     k = turn.distortion()
+    while turn.replace_steps(turn.focal(k), k):
+        k = turn.distortion()
 
     # A wrong match between two distant places gives a turn that disagrees with the others
     turns = turn.solve(turn.focal(k), k)[1]
-    turn.loops = [p for p, t in zip(usable, turns) if abs(t - np.median(turns)) < 2]
+    turn.loops = [p for p, t in zip(loops, turns) if abs(t - np.median(turns)) < 2]
     focal = turn.focal(k)
     headings, turns, residuals, axis = turn.solve(focal, k)
     each = [turn.fov(turn.focal(k, loop), k) for loop in range(len(turn.loops))]
     best = min(range(len(turn.loops)), key=lambda x: abs(headings[turn.loops[x].j] - headings[turn.loops[x].i] - 360))
+    # What the replaced steps add: each one is wrong by the irregularity of the motor
+    steps = np.diff(headings)
+    measured = np.setdiff1d(np.arange(n - 1), turn.replaced)
+    irregular = np.std((steps / turn.commanded)[measured]) * np.median(turn.commanded)
+    lost = len(turn.replaced)
+    fov = turn.fov(focal, k)
+    from_steps = fov / 360 * irregular * np.sqrt(lost + lost**2 / len(measured))
     fitted = shots[0].get("h_fov_deg")
 
     result = {
-        "fov_x_deg": round(turn.fov(focal, k), 2),
-        "fov_x_spread_deg": round(float(np.ptp(each)) / 2, 2),
+        "fov_x_deg": round(fov, 2),
+        "fov_x_uncertainty_deg": round(float(np.hypot(FOV_ACCURACY_DEG, np.ptp(each) / 2 + from_steps)), 2),
+        "replaced_steps": [[shots[c]["file"], shots[c + 1]["file"]] for c in turn.replaced],
+        "steps": n - 1,
+        "reliable": lost <= MAX_REPLACED * (n - 1),
         "api_fov_x_deg": fitted,
         "focal_px": round(float(focal), 2),
         "pan_axis": [round(float(x), 6) for x in axis],  # in the camera (x right, y down, z forward)
@@ -242,10 +268,9 @@ def estimate(capture_dir: Path) -> dict:
         "loop_start": shots[turn.loops[best].i]["file"],
         "loop_end": shots[turn.loops[best].j]["file"],
         "loop_matches": len(turn.loops[best].a),
-        # Measured pan of each image, clockwise from the first one (null: not linked to it)
+        # Measured pan of each image, clockwise from the first one
         "headings_deg": {
-            im["file"]: round(float(h), 2) if not broken or i <= broken[0] else None
-            for i, (im, h) in enumerate(zip(shots, headings))
+            im["file"]: round(float(h), 2) for im, h in zip(shots, headings)
         },
     }
     (capture_dir / "fov.json").write_text(json.dumps(result, indent=2))
@@ -264,10 +289,12 @@ def main() -> int:
             print(f"  FAILED: {e}")
             failed = True
             continue
-        last = [h for h in r["headings_deg"].values() if h is not None][-1]
+        last = list(r["headings_deg"].values())[-1]
         print(f"  full turn:  {r['loop_end']} sees {r['loop_start']} again ({r['loop_matches']} matches)")
-        print(f"  FOV x:      {r['fov_x_deg']}° ± {r['fov_x_spread_deg']}° over {r['loops']} pair(s), "
+        print(f"  FOV x:      {r['fov_x_deg']}° ± {r['fov_x_uncertainty_deg']}° over {r['loops']} pair(s), "
               f"the camera API says {r['api_fov_x_deg']}°")
+        print(f"  steps:      {len(r['replaced_steps'])} of {r['steps']} replaced by the mean step"
+              f"{'' if r['reliable'] else ', TOO MANY: NOT RELIABLE'}")
         print(f"  distortion: {r['distortion_k']}, median residual {r['residual_px']} px")
         print(f"  sweep:      {last}° measured")
     return 1 if failed else 0

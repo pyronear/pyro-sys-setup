@@ -8,7 +8,7 @@ const angle = (file: string) => `${parseFloat(file.replace("deg_", ""))}°`;
 export function FovPanel({ site, cameraId, capture, onMeasured }: Props) {
   const [measuring, setMeasuring] = useState(false);
   const [error, setError] = useState("");
-  const fov = capture.panorama && capture.fov; // a FOV without panorama comes from an older version
+  const fov = capture.panorama && capture.fov?.replaced_steps ? capture.fov : null; // else from an older version
 
   const measure = async () => {
     setMeasuring(true);
@@ -31,9 +31,16 @@ export function FovPanel({ site, cameraId, capture, onMeasured }: Props) {
             <>
               <h4>Horizontal FOV {fov.fov_x_deg.toFixed(2)}°</h4>
               <p>
-                ± {fov.fov_x_spread_deg.toFixed(2)}° across {fov.loops} matching pair{fov.loops > 1 && "s"}
+                ± {fov.fov_x_uncertainty_deg.toFixed(2)}° across {fov.loops} matching pair{fov.loops > 1 && "s"}
                 {fov.api_fov_x_deg !== null && `, ${fov.api_fov_x_deg}° in the camera API`}
               </p>
+              {fov.replaced_steps.length > 0 && (
+                <p className={fov.reliable ? undefined : "failure"} role={fov.reliable ? undefined : "alert"}>
+                  {fov.replaced_steps.length} of {fov.steps} steps replaced by the mean step: something is close to
+                  the camera there, or the images do not match.
+                  {!fov.reliable && " This is too many, do not use this FOV."}
+                </p>
+              )}
             </>
           ) : (
             <>
