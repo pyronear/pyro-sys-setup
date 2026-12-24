@@ -118,6 +118,14 @@ try:
 except FovError:
     pass
 
+# Removing a wrong step may also remove the only pairs that measure its neighbours
+turn = Turn([0, 10, 20, 30], 640, [seen_after(0, 2, 10), seen_after(1, 2, 15), seen_after(1, 3, 10)], [])
+try:
+    turn.replace_steps(focal, 0)
+    raise AssertionError("too few steps left must be refused")
+except FovError:
+    pass
+
 # Only sky, or only ground, is not a horizon
 assert not sky_limit(np.full((100, 400, 3), 200, np.uint8)).any()
 assert not sky_limit(np.full((100, 400, 3), 30, np.uint8)).any()

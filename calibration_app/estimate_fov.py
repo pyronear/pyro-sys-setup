@@ -146,11 +146,11 @@ class Turn:
         measured = np.setdiff1d(np.arange(self.n - 1), self.replaced)
         error = steps - np.median((steps / self.commanded)[measured]) * self.commanded
         wrong = [int(c) for c in measured if abs(error[c]) > STEP_TOLERANCE_DEG]
-        if len(measured) - len(wrong) < 2:
-            raise FovError("the steps of the sweep are all different: the full turn cannot be measured")
         self.chain = [p for p in self.chain if not any(p.i <= c < p.j for c in wrong)]
         # A step may also lose its only pair
         self.replaced = [c for c in range(self.n - 1) if not any(p.i <= c < p.j for p in self.chain)]
+        if self.n - 1 - len(self.replaced) < 2:
+            raise FovError("the steps of the sweep are all different: the full turn cannot be measured")
         return bool(wrong)
 
     def focal(self, k: float, loop: int | None = None) -> float:
