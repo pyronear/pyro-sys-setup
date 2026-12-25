@@ -206,9 +206,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Measure the pan and tilt speeds of the cameras of a site")
     parser.add_argument("site_ip", help="VPN IP of the site")
     parser.add_argument("--cam", help="only this camera IP")
+    parser.add_argument("--pose", type=int, help="start from this patrol pose, without looking at the last patrol "
+                        "images (with --cam)")
     parser.add_argument("--analyse", metavar="DATE", help="measure again the images of this folder of speeds/, "
                         "without the camera")
     args = parser.parse_args()
+    if args.pose is not None and not args.cam:
+        parser.error("--pose needs --cam")
 
     if args.analyse:
         run_dir = fetch_images.DATA_DIR / args.site_ip / "speeds" / args.analyse
@@ -238,9 +242,15 @@ def main() -> int:
                 print(f"{cam_ip}: capture the camera and measure its FOV first")
                 return 1
             folder = sweeps[cam_ip] = fetch_images.DATA_DIR / args.site_ip / capture["run"] / cam_ip
-            starts[cam_ip] = clearest_pose(folder, locate_poses(folder, client, cam))
+            if args.pose is not None and args.pose not in cam["poses"]:
+                print(f"{cam_ip}: no patrol pose {args.pose}, there are {cam['poses']}")
+                return 1
+            starts[cam_ip] = args.pose
+            if args.pose is None:
+                starts[cam_ip] = clearest_pose(folder, locate_poses(folder, client, cam))
             if starts[cam_ip] is None:
-                print(f"{cam_ip}: no patrol image matches the sweep (night, fog, or the camera moved), try again later")
+                print(f"{cam_ip}: no patrol image matches the sweep (night, fog, or the camera moved), try again later "
+                      "or choose a pose with --pose")
                 return 1
         run = SpeedCapture(client, args.site_ip, cameras, Settings(), starts, sweeps)
         run_dir, cam_ips = run.run_dir, [c["camera_id"] for c in cameras]

@@ -131,6 +131,12 @@ uv run calibration_app/calibrate_speeds.py 10.0.0.12 --cam 192.168.1.11
 **The site detects no fire meanwhile, about 20 minutes.** The rules are those of a capture: maintenance
 mode, refused during a live stream, patrols restarted at the end.
 
+Keep the computer awake and its lid open. If it is disconnected, the maintenance ends by itself within 15
+minutes and pyro-engine restarts the patrols by day. The moves already made can still be measured.
+
+The camera starts from the patrol pose with the most open view, found with the last patrol images. When
+there are none, choose a pose yourself: `--pose 0`.
+
 The camera turns right then left, and down then up, at each speed and for several durations. Each image is
 located in the full turn, so a move can be longer than the width of an image. The result is a speed and a
 bias, the angle the camera still turns after the stop, for each direction. The last column compares moves
