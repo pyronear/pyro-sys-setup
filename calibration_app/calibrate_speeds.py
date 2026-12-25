@@ -38,7 +38,7 @@ from scipy.optimize import least_squares
 
 import fetch_images
 from estimate_fov import detect
-from fetch_images import SiteCapture, Settings, active_streams, connect, existing_captures
+from fetch_images import Settings, SiteCapture, active_streams, connect, existing_captures
 from orientation import locate_poses, middle, views, wrap
 
 DURATIONS = {"pan": (0.3, 1, 2.5, 6), "tilt": (0.3, 0.7, 1.2, 2)}  # s. Tilted further, the sweep is out of view
@@ -69,18 +69,22 @@ def clearest_pose(capture_dir: Path, poses: dict) -> int | None:
     """The located pose which is the furthest from what is close to the camera."""
     fov = json.loads((capture_dir / "fov.json").read_text())
     close = [fov["headings_deg"][name] for step in fov["replaced_steps"] for name in step]
-    located = {int(p): v["heading_deg"] for p, v in poses.items() if v["heading_deg"] is not None}
+    # Not the last known headings: the camera must match the sweep now
+    located = {int(p): v["heading_deg"] for p, v in poses.items()
+               if v["heading_deg"] is not None and not v["message"].startswith("last known")}
     if not located:
         return None
     return max(located, key=lambda p: min((abs(wrap(located[p] - h)) for h in close), default=180))
 
 
 class SpeedCapture(SiteCapture):
-    """Move the cameras and take an image after each move. `starts` is the starting pose of each one."""
+    """Move the cameras and take an image after each move. `starts` is the starting pose of each one, `sweeps` the
+    folder of its full turn."""
 
-    def __init__(self, client, site_ip: str, cameras: list[dict], settings: Settings, starts: dict[str, int]):
+    def __init__(self, client, site_ip: str, cameras: list[dict], settings: Settings,
+                 starts: dict[str, int], sweeps: dict[str, Path]):
         super().__init__(client, site_ip, cameras, settings)
-        self.starts = starts
+        self.starts, self.sweeps = starts, sweeps
         self.run_dir = fetch_images.DATA_DIR / site_ip / "speeds" / self.run_dir.name
 
     def _n_images(self, cam: dict) -> int:
@@ -88,7 +92,10 @@ class SpeedCapture(SiteCapture):
 
     def _sweep(self, cam: dict, out_dir: Path) -> int:
         cam_ip = cam["camera_id"]
-        data = {"camera": cam, "tables": self.client.get_speed_tables(cam_ip), "moves": []}
+        sweep = self.sweeps[cam_ip]
+        width = json.loads((sweep / "fov.json").read_text())["image_width_px"]  # to compare the images
+        data = {"camera": cam, "sweep": str(sweep.relative_to(fetch_images.DATA_DIR)),
+                "tables": self.client.get_speed_tables(cam_ip), "moves": []}
         moves = plan()
         for i, move in enumerate(moves):
             self._check(cam_ip)
@@ -98,7 +105,7 @@ class SpeedCapture(SiteCapture):
                 self._move(self.client.goto_preset, cam_ip, self.starts[cam_ip])
             self.cancel.wait(self.settings.settle)
             path = out_dir / f"{i:03}.jpg"
-            data["moves"].append({**move, "file": path.name if self._take_image(cam_ip, path) else None})
+            data["moves"].append({**move, "file": path.name if self._take_image(cam_ip, path, width) else None})
             (out_dir / "moves.json").write_text(json.dumps(data, indent=2))
             self.progress[cam_ip]["done"] = i + 1
             print(f"{cam_ip}: [{i + 1}/{len(moves)}] {move['direction'] or 'start'}")
@@ -153,11 +160,11 @@ def fit(moves: list[dict]) -> dict | None:
     }
 
 
-def analyse(folder: Path, capture_dir: Path) -> dict:
+def analyse(folder: Path) -> dict:
     """Measure the moves of a camera and save its speeds in speeds.json."""
     data = json.loads((folder / "moves.json").read_text())
     moves = data["moves"]
-    places = locate(folder, [m["file"] for m in moves], capture_dir)
+    places = locate(folder, [m["file"] for m in moves], fetch_images.DATA_DIR / data["sweep"])
     for i, move in enumerate(moves):
         if not move["direction"]:
             continue
@@ -166,8 +173,7 @@ def analyse(folder: Path, capture_dir: Path) -> dict:
         if before and after:
             pan, tilt = float(wrap(after[0] - before[0])), after[1] - before[1]
             move["angle_deg"] = {"Right": pan, "Left": -pan, "Up": tilt, "Down": -tilt}[move["direction"]]
-    result = {"camera": data["camera"], "sweep": str(capture_dir.relative_to(fetch_images.DATA_DIR)),
-              "tables": data["tables"], "speeds": {}, "measured": moves}
+    result = {**data, "speeds": {}}
     for axis, directions in DIRECTIONS.items():
         for direction in directions:
             result["speeds"][direction] = {
@@ -203,7 +209,6 @@ def main() -> int:
     parser.add_argument("--analyse", metavar="DATE", help="measure again the images of this folder of speeds/, "
                         "without the camera")
     args = parser.parse_args()
-    captures = existing_captures(args.site_ip)
 
     if args.analyse:
         run_dir = fetch_images.DATA_DIR / args.site_ip / "speeds" / args.analyse
@@ -224,19 +229,20 @@ def main() -> int:
         if streaming:
             print(f"Somebody is watching a live stream on {streaming[0]}, try again later")
             return 1
-        starts = {}
+        captures = existing_captures(args.site_ip)
+        starts, sweeps = {}, {}
         for cam in cameras:
             cam_ip = cam["camera_id"]
             capture = captures.get(cam_ip)
             if not capture or not (capture["fov"] or {}).get("reliable"):
                 print(f"{cam_ip}: capture the camera and measure its FOV first")
                 return 1
-            folder = fetch_images.DATA_DIR / args.site_ip / capture["run"] / cam_ip
+            folder = sweeps[cam_ip] = fetch_images.DATA_DIR / args.site_ip / capture["run"] / cam_ip
             starts[cam_ip] = clearest_pose(folder, locate_poses(folder, client, cam))
             if starts[cam_ip] is None:
                 print(f"{cam_ip}: no patrol image matches the sweep (night, fog, or the camera moved), try again later")
                 return 1
-        run = SpeedCapture(client, args.site_ip, cameras, Settings(), starts)
+        run = SpeedCapture(client, args.site_ip, cameras, Settings(), starts, sweeps)
         run_dir, cam_ips = run.run_dir, [c["camera_id"] for c in cameras]
         print(f"{len(cameras)} camera(s), {len(plan())} images each, in {run_dir}")
         try:
@@ -247,7 +253,7 @@ def main() -> int:
 
     for cam_ip in cam_ips:
         if (run_dir / cam_ip / "moves.json").exists():
-            show(analyse(run_dir / cam_ip, fetch_images.DATA_DIR / args.site_ip / captures[cam_ip]["run"] / cam_ip))
+            show(analyse(run_dir / cam_ip))
     return 0 if ok else 1
 
 

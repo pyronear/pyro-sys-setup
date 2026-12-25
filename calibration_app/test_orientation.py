@@ -301,7 +301,8 @@ class Motor(Site):
     def speed(direction, speed):
         return 1.5 * speed + (0.1 if direction == "Left" else 0)
 
-    def capture_jpeg(self, *_, **__):
+    def capture_jpeg(self, *_, width, **__):
+        assert width == 640, "not the size of the sweep"
         self.images += 1
         self.remaining_s -= 5
         heading, elevation = np.array(self.at) + rng.normal(0, 0.03, 2)
@@ -310,7 +311,8 @@ class Motor(Site):
         return json.dumps([heading % 360, elevation]).encode()
 
 
-def read_places(folder, files, _):
+def read_places(folder, files, sweep):
+    assert sweep.name == "sweep"
     places = [tuple(json.loads((folder / f).read_text())) if f else None for f in files]
     return places[:20] + [None] + places[21:]  # one image matches nothing
 
@@ -320,10 +322,14 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(fetch_images, "DATA_DIR"
     site = Motor()
     camera = {"id": "0", "camera_id": "cam", "adapter": "reolink-823S2", "type": "ptz", "poses": [0, 2]}
     settings = fetch_images.Settings(settle=0)
-    run = calibrate_speeds.SpeedCapture(site, "10.0.0.1", [camera], settings, {"cam": 2})
+    sweep = Path(tmp) / "sweep"
+    sweep.mkdir()
+    fov = {"image_width_px": 640, "headings_deg": {"a": 10, "b": 20}, "replaced_steps": [["a", "b"]]}
+    (sweep / "fov.json").write_text(json.dumps(fov))
+    run = calibrate_speeds.SpeedCapture(site, "10.0.0.1", [camera], settings, {"cam": 2}, {"cam": sweep})
     assert run.run(), run.progress
     assert site.calls[-2:] == ["stop_maintenance", "start_patrol"]
-    result = calibrate_speeds.analyse(run.run_dir / "cam", Path(tmp) / "10.0.0.1")
+    result = calibrate_speeds.analyse(run.run_dir / "cam")
     calibrate_speeds.show(result)
     for direction, speeds in result["speeds"].items():
         for speed, measured in speeds.items():
@@ -333,7 +339,8 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(fetch_images, "DATA_DIR"
     assert result["speeds"]["Right"]["1"]["outliers"] + result["speeds"]["Left"]["1"]["outliers"] == 2
 
     # The starting pose is the furthest from the wall
-    (Path(tmp) / "fov.json").write_text(json.dumps({"headings_deg": {"a": 10, "b": 20}, "replaced_steps": [["a", "b"]]}))
-    poses = {"0": {"heading_deg": 0}, "1": {"heading_deg": 200}, "2": {"heading_deg": None}}
-    assert calibrate_speeds.clearest_pose(Path(tmp), poses) == 1
+    poses = {"0": {"heading_deg": 0, "message": ""}, "1": {"heading_deg": 100, "message": ""},
+             "2": {"heading_deg": None, "message": "night"}, "3": {"heading_deg": 190, "message": "last known value, now: night"}}
+    assert calibrate_speeds.clearest_pose(sweep, poses) == 1
+    assert calibrate_speeds.clearest_pose(sweep, {"3": poses["3"]}) is None, "nothing matches the sweep now"
 print("ok")

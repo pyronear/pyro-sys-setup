@@ -246,10 +246,11 @@ class SiteCapture:
         if result.get("interrupted"):
             raise CaptureAborted("a move was interrupted by a stop command")
 
-    def _take_image(self, cam_ip: str, path: Path) -> bool:
+    def _take_image(self, cam_ip: str, path: Path, width: int = 0) -> bool:
+        width = width or self.settings.width
         for attempt in range(1, 4):
             try:
-                path.write_bytes(self.client.capture_jpeg(cam_ip, anonymize=False, width=self.settings.width or None))
+                path.write_bytes(self.client.capture_jpeg(cam_ip, anonymize=False, width=width or None))
                 return True
             except requests.RequestException as e:
                 print(f"{cam_ip}: capture failed ({attempt}/3): {e}")
