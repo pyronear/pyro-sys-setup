@@ -119,6 +119,26 @@ the camera. Do it again when the poses change. If the camera itself was moved, s
 | Night image | Infrared images do not match the turn: locate the poses again by day. |
 | Does not match the sweep, or another zoom | The camera moved or its zoom changed: capture again. |
 
+## Calibrate the PTZ speeds
+
+pyro-engine turns a camera by an angle from a table of speeds. This measures the real ones, on Reolink
+cameras whose FOV is already measured. There is no button for it in the app:
+
+```bash
+uv run calibration_app/calibrate_speeds.py 10.0.0.12 --cam 192.168.1.11
+```
+
+**The site detects no fire meanwhile, about 20 minutes.** The rules are those of a capture: maintenance
+mode, refused during a live stream, patrols restarted at the end.
+
+The camera turns right then left, and down then up, at each speed and for several durations. Each image is
+located in the full turn, so a move can be longer than the width of an image. The result is a speed and a
+bias, the angle the camera still turns after the stop, for each direction. The last column compares moves
+that were not used in the fit with their prediction: a large difference means that the result is not good.
+
+The tables of pyro-engine are shown next to the result, and are never changed. `--analyse <date>` measures
+the images again without the camera.
+
 ## Data
 
 Everything stays in `calibration_app/data`, which is ignored by git: it holds images and positions of
@@ -131,6 +151,8 @@ real sites, do not publish it.
 | `panorama.jpg`, `panorama.json` | 360° panorama |
 | `orientation.json` | Direction, tilt, landmarks, and quality of the terrain alignment |
 | `poses.json` | Heading of each patrol pose, from the first image of the turn |
+
+The speeds are in `<site_ip>/speeds/<date>/<camera_ip>/`: the images, `moves.json` and `speeds.json`.
 
 The area around the site is sent to [IGN](https://geoservices.ign.fr/) in France, to the
 [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) of AWS for the rest of the relief, and to

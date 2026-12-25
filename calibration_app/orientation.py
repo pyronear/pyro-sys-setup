@@ -496,13 +496,41 @@ def fit_landmarks(
 # ── patrol poses ─────────────────────────────────────────────────────────────
 
 
+def views(features: list, headings: list[float], image, fov: dict, candidates, pool) -> list[tuple] | None:
+    """Heading and elevation of an image according to the images of the sweep it matches best.
+
+    `features` are those of the sweep, `image` the one of the image. None: it matches nothing.
+    Empty: it matches, but no rotation explains it."""
+    f, k, half_w = fov["focal_px"], fov["distortion_k"], fov["image_width_px"] / 2
+    T = pan_frame(fov["pan_axis"])
+    both = [*features, image]
+    last = len(features)
+    pairs = [p for p in pool.map(lambda i: verify(both, i, last, match(both, i, last)), candidates) if p]
+    if not pairs:
+        return None
+    # With another zoom the points still match, but no rotation explains them
+    pairs = [(p, *rotation(p, f, k, half_w)) for p in pairs]
+    pairs = [(p, vector) for p, vector, residuals in pairs if np.median(residuals) < MAX_RESIDUAL_PX]
+    found = []
+    for p, vector in sorted(pairs, key=lambda p: -len(p[0].a))[:5]:
+        d = T @ cv2.Rodrigues(vector)[0].T @ np.array([0, 0, 1.0])  # where the image looks, seen from the sweep
+        found.append((headings[p.i] + math.degrees(math.atan2(d[0], d[2])), -math.degrees(math.asin(d[1]))))
+    return found
+
+
+def middle(found: list[tuple]) -> tuple[float, float, float]:
+    """Median heading, median elevation, and how much the headings disagree."""
+    headings, elevations = np.array(found).T
+    center = float(np.median(wrap(headings - headings[0]))) + headings[0]
+    return center % 360, float(np.median(elevations)), float(np.median(np.abs(wrap(headings - center))))
+
+
 def locate_poses(capture_dir: Path, client, camera: dict) -> dict:
     """Heading of each current patrol pose of the camera, from the last image the patrol took.
 
     The camera is not moved. A pose that cannot be located now, at night for example, keeps its last heading."""
     fov = json.loads((capture_dir / "fov.json").read_text())
-    f, k, half_w = fov["focal_px"], fov["distortion_k"], fov["image_width_px"] / 2
-    T = pan_frame(fov["pan_axis"])
+    half_w = fov["image_width_px"] / 2
     shots = [(name, h) for name, h in fov["headings_deg"].items() if h is not None]
     pose_dir = capture_dir / "poses"
     pose_dir.mkdir(exist_ok=True)
@@ -529,31 +557,18 @@ def locate_poses(capture_dir: Path, client, camera: dict) -> dict:
             image.resize(size).save(buffer, "JPEG", quality=95)
             path = pose_dir / f"pose_{pose}.jpg"
             path.write_bytes(buffer.getvalue())
-            features = [*sweep, detect(path)]
-            last = len(sweep)
-            pairs = [p for p in pool.map(lambda i: verify(features, i, last, match(features, i, last)), range(last)) if p]
-            if not pairs:
+            found = views(sweep, [h for _, h in shots], detect(path), fov, range(len(shots)), pool)
+            if found is None:
                 night = np.ptp(cv2.imread(str(path)), axis=-1).mean() < 1  # infrared images have no colour
                 not_located(pose, "night image, try again by day" if night else "does not match the sweep")
                 continue
-            # With another zoom the points still match, but no rotation explains them
-            pairs = [(p, *rotation(p, f, k, half_w)) for p in pairs]
-            pairs = [(p, vector) for p, vector, residuals in pairs if np.median(residuals) < MAX_RESIDUAL_PX]
-            if not pairs:
+            if not found:
                 not_located(pose, "matches the sweep, but with another zoom")
                 continue
-            pairs = sorted(pairs, key=lambda p: -len(p[0].a))[:5]
-            found, elevations = [], []
-            for p, vector in pairs:
-                R = cv2.Rodrigues(vector)[0]
-                d = T @ R.T @ np.array([0, 0, 1.0])  # where the pose looks, seen from the sweep image
-                found.append(shots[p.i][1] + math.degrees(math.atan2(d[0], d[2])))
-                elevations.append(-math.degrees(math.asin(d[1])))
-            center = float(np.median(wrap(np.array(found) - found[0]))) + found[0]
-            spread = float(np.median(np.abs(wrap(np.array(found) - center))))
+            center, elevation, spread = middle(found)
             result[str(pose)] = {
-                "heading_deg": round(center % 360, 2),
-                "elevation_deg": round(float(np.median(elevations)), 2),
+                "heading_deg": round(center, 2),
+                "elevation_deg": round(elevation, 2),
                 "spread_deg": round(spread, 2),
                 "message": "the matching images disagree" if spread >= 1
                 else "seen in a single image of the sweep, check it" if len(found) == 1 else "",

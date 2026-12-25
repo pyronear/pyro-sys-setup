@@ -23,6 +23,7 @@ import numpy as np
 import requests
 from PIL import Image
 
+import calibrate_speeds
 import fetch_images
 import server
 from estimate_fov import FovError, Pair, Turn
@@ -276,4 +277,63 @@ site = Site()
 site.streams = ["other"]
 done, message = capture(site)
 assert not done and "live stream" in message and site.calls[-2:] == ["stop_maintenance", "start_patrol"]
+
+
+class Motor(Site):
+    """A site whose camera turns at known speeds. Its images hold its heading and elevation."""
+
+    def __init__(self):
+        super().__init__()
+        self.at = [350.0, -2.0]
+
+    def goto_preset(self, _, pose):
+        assert self.active and pose == 2
+        self.at = [350.0, -2.0]
+        return {}
+
+    def move_for_duration(self, _, direction, duration, speed):
+        assert self.active
+        angle = self.speed(direction, speed) * duration + 0.5 * speed
+        self.at[direction in ("Up", "Down")] += angle if direction in ("Right", "Up") else -angle
+        return {}
+
+    @staticmethod
+    def speed(direction, speed):
+        return 1.5 * speed + (0.1 if direction == "Left" else 0)
+
+    def capture_jpeg(self, *_, **__):
+        self.images += 1
+        self.remaining_s -= 5
+        heading, elevation = np.array(self.at) + rng.normal(0, 0.03, 2)
+        if self.images == 12:
+            heading += 20  # located at a wrong place
+        return json.dumps([heading % 360, elevation]).encode()
+
+
+def read_places(folder, files, _):
+    places = [tuple(json.loads((folder / f).read_text())) if f else None for f in files]
+    return places[:20] + [None] + places[21:]  # one image matches nothing
+
+
+with tempfile.TemporaryDirectory() as tmp, patch.object(fetch_images, "DATA_DIR", Path(tmp)), \
+        patch.object(calibrate_speeds, "locate", read_places):
+    site = Motor()
+    camera = {"id": "0", "camera_id": "cam", "adapter": "reolink-823S2", "type": "ptz", "poses": [0, 2]}
+    settings = fetch_images.Settings(settle=0)
+    run = calibrate_speeds.SpeedCapture(site, "10.0.0.1", [camera], settings, {"cam": 2})
+    assert run.run(), run.progress
+    assert site.calls[-2:] == ["stop_maintenance", "start_patrol"]
+    result = calibrate_speeds.analyse(run.run_dir / "cam", Path(tmp) / "10.0.0.1")
+    calibrate_speeds.show(result)
+    for direction, speeds in result["speeds"].items():
+        for speed, measured in speeds.items():
+            assert abs(measured["speed_deg_s"] - Motor.speed(direction, int(speed))) < 0.06, (direction, speed)
+            assert abs(measured["bias_deg"] - 0.5 * int(speed)) < 0.1, (direction, speed)
+            assert all(abs(c["angle_deg"] - c["predicted_deg"]) < 0.5 for c in measured["checks"])
+    assert result["speeds"]["Right"]["1"]["outliers"] + result["speeds"]["Left"]["1"]["outliers"] == 2
+
+    # The starting pose is the furthest from the wall
+    (Path(tmp) / "fov.json").write_text(json.dumps({"headings_deg": {"a": 10, "b": 20}, "replaced_steps": [["a", "b"]]}))
+    poses = {"0": {"heading_deg": 0}, "1": {"heading_deg": 200}, "2": {"heading_deg": None}}
+    assert calibrate_speeds.clearest_pose(Path(tmp), poses) == 1
 print("ok")
