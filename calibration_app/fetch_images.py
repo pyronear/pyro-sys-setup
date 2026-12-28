@@ -211,7 +211,7 @@ class SiteCapture:
         for i in range(total):
             self._check(cam_ip)
             if i:
-                self._move(cam_ip)
+                self._move(self.client.move_by_degrees, cam_ip, DIRECTION, s.step, speed=s.speed)
             self.cancel.wait(s.settle)
 
             angle = i * s.step
@@ -233,13 +233,11 @@ class SiteCapture:
         self._check(cam_ip)  # the last images are only good if the patrol is still stopped
         return sum(im["file"] is None for im in images)
 
-    def _move(self, cam_ip: str) -> None:
-        """Turn by one step. Only a 409 is retried: on any other error the camera may have moved."""
+    def _move(self, action, *args, **options) -> None:
+        """Move the camera. Only a 409 is retried: on any other error the camera may have moved."""
         for attempt in range(5):
             try:
-                result = self.client.move_by_degrees(
-                    cam_ip, DIRECTION, self.settings.step, speed=self.settings.speed
-                )
+                result = action(*args, **options)
                 break
             except requests.HTTPError as e:
                 if e.response.status_code != 409 or attempt == 4:
@@ -248,10 +246,11 @@ class SiteCapture:
         if result.get("interrupted"):
             raise CaptureAborted("a move was interrupted by a stop command")
 
-    def _take_image(self, cam_ip: str, path: Path) -> bool:
+    def _take_image(self, cam_ip: str, path: Path, width: int = 0) -> bool:
+        width = width or self.settings.width
         for attempt in range(1, 4):
             try:
-                path.write_bytes(self.client.capture_jpeg(cam_ip, anonymize=False, width=self.settings.width or None))
+                path.write_bytes(self.client.capture_jpeg(cam_ip, anonymize=False, width=width or None))
                 return True
             except requests.RequestException as e:
                 print(f"{cam_ip}: capture failed ({attempt}/3): {e}")
