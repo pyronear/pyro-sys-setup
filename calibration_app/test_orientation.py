@@ -343,4 +343,9 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(fetch_images, "DATA_DIR"
              "2": {"heading_deg": None, "message": "night"}, "3": {"heading_deg": 190, "message": "last known value, now: night"}}
     assert calibrate_speeds.clearest_pose(sweep, poses) == 1
     assert calibrate_speeds.clearest_pose(sweep, {"3": poses["3"]}) is None, "nothing matches the sweep now"
+# An image that only matches the images skipped by the first search is still located
+with tempfile.TemporaryDirectory() as tmp, patch.object(calibrate_speeds, "detect", str), patch.object(
+        calibrate_speeds, "views", lambda *a: [(60.0, -2.0)] if {1, 2} & set(a[4]) else None):
+    (Path(tmp) / "fov.json").write_text(json.dumps({"headings_deg": {"0": 0, "1": 40, "2": 80, "3": 120}}))
+    assert calibrate_speeds.locate(Path(tmp), ["x.jpg", None], Path(tmp)) == [(60.0, -2.0), None]
 print("ok")

@@ -106,7 +106,9 @@ class SpeedCapture(SiteCapture):
             self.cancel.wait(self.settings.settle)
             path = out_dir / f"{i:03}.jpg"
             data["moves"].append({**move, "file": path.name if self._take_image(cam_ip, path, width) else None})
-            (out_dir / "moves.json").write_text(json.dumps(data, indent=2))
+            tmp = out_dir / "moves.json.tmp"  # an interrupted write must not lose the moves already made
+            tmp.write_text(json.dumps(data, indent=2))
+            tmp.replace(out_dir / "moves.json")
             self.progress[cam_ip]["done"] = i + 1
             print(f"{cam_ip}: [{i + 1}/{len(moves)}] {move['direction'] or 'start'}")
         self._check(cam_ip)
@@ -124,8 +126,9 @@ def locate(folder: Path, files: list[str | None], capture_dir: Path) -> list[tup
             if not file:
                 return None
             image = detect(folder / file)
-            # One image of the sweep out of 3 is enough to know where to look
-            rough = views(sweep, headings, image, fov, range(0, len(names), 3), pool)
+            # One image of the sweep out of 3 is usually enough to know where to look
+            rough = (views(sweep, headings, image, fov, range(0, len(names), 3), pool)
+                     or views(sweep, headings, image, fov, [i for i in range(len(names)) if i % 3], pool))
             if not rough:
                 return None
             near = [i for i, h in enumerate(headings) if abs(wrap(h - middle(rough)[0])) < 20]
